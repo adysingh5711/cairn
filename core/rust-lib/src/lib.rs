@@ -43,19 +43,20 @@ pub trait CairnCoreModule: Send + 'static {
     fn backup_import(&mut self, blob: String, password: String) -> String;
     /// `{"ok":true,"boards":[{id,name,description,min_pow,threads,created_ms,last_ms}]}`, most active first.
     fn boards_list(&mut self) -> String;
-    /// Returns `{"ok":true,"local_id","state"}`; the board appears when mined.
-    fn board_create(&mut self, name: String, description: String) -> String;
-    /// `{"ok":true,"board":{id,name,description,min_pow,creator,mods,created_ms,last_ms},"threads":[{id,title,author,preview,replies,created_ms,last_ms,retracted,muted,mod_hidden,state}]}`.
+    /// Signed by the account's key; the creator is the board's moderator. Returns `{"ok":true,"local_id","state"}`; the board appears when mined.
+    fn board_create(&mut self, account: String, name: String, description: String) -> String;
+    /// `{"ok":true,"board":{id,name,description,min_pow,creator,mods,created_ms,last_ms},"threads":[{id,title,author,preview,replies,created_ms,last_ms,retracted,muted,mod_hidden,state,mine}]}`.
     fn board_view(&mut self, board: String) -> String;
     /// `{"ok":true,"board":{id,name},"thread":{id,title,post,last_ms,reply_count},"replies":[{post,parent,parent_missing,depth}]}`.
-    /// A post is `{id,author:{kind,label,key?,fingerprint?,name?},hlc,ms,text,edited,retracted,mod_hidden,muted,state}`.
+    /// A post is `{id,author:{kind,label,key?,fingerprint?,name?},hlc,ms,text,edited,retracted,mod_hidden,muted,state,mine}`. `mine` is true for posts this device authored, anonymous ones too.
     fn thread_view(&mut self, thread: String) -> String;
-    fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String) -> String;
-    /// `parent` is a reply id, or empty to answer the thread.
-    fn reply_create(&mut self, account: String, board: String, thread: String, parent: String, text: String, who: String) -> String;
-    /// New text for one of the account's own, non-anonymous posts (`target` is the post id).
-    fn edit(&mut self, account: String, target: String, text: String) -> String;
-    fn retract(&mut self, account: String, target: String) -> String;
+    /// `draft_id` (may be empty) is the outbox key: the same one twice makes one post, and the draft under it is cleared.
+    fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String, draft_id: String) -> String;
+    /// `parent` is a reply id, or empty to answer the thread. `draft_id` as in `thread_create`.
+    fn reply_create(&mut self, account: String, board: String, thread: String, parent: String, text: String, who: String, draft_id: String) -> String;
+    /// New text for one of the account's own, non-anonymous posts (`target` is the post id, in `board`).
+    fn edit(&mut self, account: String, board: String, target: String, text: String) -> String;
+    fn retract(&mut self, account: String, board: String, target: String) -> String;
     /// Hides every post of this author key (64 hex, from a post's `author.key`). Local only.
     fn mute(&mut self, key: String) -> String;
     fn draft_save(&mut self, key: String, text: String) -> String;
@@ -133,8 +134,8 @@ impl CairnCoreModule for Cairn {
     fn boards_list(&mut self) -> String {
         forum::call(&self.f, |f| f.boards_list())
     }
-    fn board_create(&mut self, name: String, description: String) -> String {
-        forum::call(&self.f, |f| f.board_create(&name, &description))
+    fn board_create(&mut self, account: String, name: String, description: String) -> String {
+        forum::call(&self.f, |f| f.board_create(&account, &name, &description))
     }
     fn board_view(&mut self, board: String) -> String {
         forum::call(&self.f, |f| f.board_view(&board))
@@ -142,17 +143,17 @@ impl CairnCoreModule for Cairn {
     fn thread_view(&mut self, thread: String) -> String {
         forum::call(&self.f, |f| f.thread_view(&thread))
     }
-    fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String) -> String {
-        forum::call(&self.f, |f| f.thread_create(&account, &board, &title, &text, &who))
+    fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String, draft_id: String) -> String {
+        forum::call(&self.f, |f| f.thread_create(&account, &board, &title, &text, &who, &draft_id))
     }
-    fn reply_create(&mut self, account: String, board: String, thread: String, parent: String, text: String, who: String) -> String {
-        forum::call(&self.f, |f| f.reply_create(&account, &board, &thread, &parent, &text, &who))
+    fn reply_create(&mut self, account: String, board: String, thread: String, parent: String, text: String, who: String, draft_id: String) -> String {
+        forum::call(&self.f, |f| f.reply_create(&account, &board, &thread, &parent, &text, &who, &draft_id))
     }
-    fn edit(&mut self, account: String, target: String, text: String) -> String {
-        forum::call(&self.f, |f| f.edit(&account, &target, &text))
+    fn edit(&mut self, account: String, board: String, target: String, text: String) -> String {
+        forum::call(&self.f, |f| f.edit(&account, &board, &target, &text))
     }
-    fn retract(&mut self, account: String, target: String) -> String {
-        forum::call(&self.f, |f| f.retract(&account, &target))
+    fn retract(&mut self, account: String, board: String, target: String) -> String {
+        forum::call(&self.f, |f| f.retract(&account, &board, &target))
     }
     fn mute(&mut self, key: String) -> String {
         forum::call(&self.f, |f| f.mute(&key))

@@ -14,7 +14,7 @@ use cairn_logic::reducer::{view, Author, Local, Post};
 use cairn_logic::replica::{PowCheck, Replica};
 use cairn_logic::{err_json, pow};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -105,6 +105,8 @@ pub struct Forum {
     ob: Outbox,
     jr: Journal,
     accts: Vec<Account>,
+    /// Ids of events we authored, anonymous ones included (their one-time key is gone). Persisted.
+    mine: BTreeSet<Id>,
     hlc: Hlc,
     /// Posts to mine, picked up by `call` after the lock-held operation returns.
     jobs: Vec<Job>,
@@ -244,9 +246,14 @@ impl Forum {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
             Err(e) => return Err(e),
         };
+        let mine = match std::fs::read(dir.join("mine.json")) {
+            Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => BTreeSet::new(),
+            Err(e) => return Err(e),
+        };
         let mut hlc = Hlc::default();
         replica.iter().for_each(|e| hlc.observe(e.u.hlc));
-        Ok(Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, hlc, jobs: vec![] })
+        Ok(Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, hlc, jobs: vec![] })
     }
 
     /// Entries left `Mining` by a restart get their job again. One that cannot be rebuilt goes back to a draft.
@@ -362,7 +369,7 @@ impl Forum {
                 "preview": cut(&t.post.text, PREVIEW), "replies": t.replies.len(),
                 "created_ms": hlc::ms(t.post.hlc), "last_ms": hlc::ms(t.last_hlc),
                 "retracted": t.post.retracted, "muted": t.post.muted, "mod_hidden": t.post.mod_hidden,
-                "state": st.get(&t.id),
+                "state": st.get(&t.id), "mine": self.mine.contains(&t.id),
             }))
             .collect();
         Ok(json!({
@@ -384,7 +391,7 @@ impl Forum {
         let post = |p: &Post| json!({
             "id": hex(&p.id), "author": author_json(&p.author), "hlc": p.hlc, "ms": hlc::ms(p.hlc),
             "text": p.text, "edited": p.edited, "retracted": p.retracted, "mod_hidden": p.mod_hidden,
-            "muted": p.muted, "state": st.get(&p.id),
+            "muted": p.muted, "state": st.get(&p.id), "mine": self.mine.contains(&p.id),
         });
         let replies: Vec<Value> = t
             .replies
@@ -483,8 +490,10 @@ impl Forum {
                 if name.is_empty() || name.len() > MAX_BOARD_NAME || desc.len() > MAX_DESCRIPTION {
                     return invalid(format!("a board name is 1 to {MAX_BOARD_NAME} bytes, a description up to {MAX_DESCRIPTION}"));
                 }
-                // ponytail: boards are signed by a one-time key and have no moderators; give board_create an account to change that.
-                (ZERO, Body::BoardCreate { name: name.into(), description: desc.into(), min_pow: 0, mods: vec![] }, keys::one_time_key())
+                // The creator moderates. ponytail: min_pow is 0 until the UI offers a choice.
+                let signer = Self::signer(acct()?, &Who::Uid, &ZERO, None);
+                let me = signer.verifying_key().to_bytes();
+                (ZERO, Body::BoardCreate { name: name.into(), description: desc.into(), min_pow: 0, mods: vec![me] }, signer)
             }
             Some("thread") => {
                 let board = id("b")?;
@@ -509,9 +518,8 @@ impl Forum {
                 (board, Body::Reply { thread, parent, text: text.into(), who }, signer)
             }
             Some(k @ ("edit" | "retract")) => {
-                let target = id("g")?;
-                let ev = self.replica.get(&target).ok_or(("not_found", "no such post".to_string()))?;
-                let board = ev.u.board;
+                let (target, board) = (id("g")?, id("b")?);
+                let ev = self.post_in(&target, &board)?;
                 let signer = Self::owner_key(acct()?, ev).ok_or(("invalid", "not your post, or it is anonymous".to_string()))?;
                 let body = if k == "edit" {
                     text_ok(text)?;
@@ -528,15 +536,23 @@ impl Forum {
     }
 
     /// Validate, put the draft into the outbox as `Mining`, and queue the job.
-    fn compose(&mut self, title: &str, text: &str, mut meta: Value) -> R {
+    /// `draft_id` (may be empty) is the outbox key: the same one twice makes one post, and the
+    /// draft under it is cleared by the submit.
+    fn compose(&mut self, title: &str, text: &str, mut meta: Value, draft_id: &str) -> R {
         let now = now_ms();
+        let draft_id = draft_id.trim();
+        if let Some(e) = self.ob.entry(draft_id) {
+            return Ok(json!({ "local_id": draft_id, "state": state_name(&e.state) }));
+        }
         meta["h"] = json!(self.hlc.tick(now));
-        let key = format!("p{}", meta["h"]);
+        let key = if draft_id.is_empty() { format!("p{}", meta["h"]) } else { draft_id.to_string() };
         let job = self.build_job(&key, title, text, &meta)?;
         let meta = meta.to_string();
         self.ob.set_draft(&key, title, text, &meta, now).map_err(rej)?;
         if let Err(e) = self.ob.submit(&key, now) {
-            let _ = self.ob.drop_draft(&key);
+            if draft_id.is_empty() {
+                let _ = self.ob.drop_draft(&key);
+            }
             return Err(rej(e));
         }
         self.commit()?;
@@ -550,6 +566,9 @@ impl Forum {
         if self.ob.entry(key).is_none_or(|e| e.state != State::Mining) {
             return; // edited or discarded while mining
         }
+        if self.mine.insert(ev.id) {
+            let _ = serde_json::to_vec(&self.mine).map(|b| persist::write_atomic(&self.dir.join("mine.json"), &b));
+        }
         if self.replica.insert(ev.clone(), now).is_ok() {
             let _ = self.log.append(&ev.bytes).and_then(|()| self.log.sync());
             let _ = self.ob.mined(key, &ev);
@@ -559,30 +578,30 @@ impl Forum {
         let _ = self.commit();
     }
 
-    pub fn board_create(&mut self, name: &str, description: &str) -> R {
+    pub fn board_create(&mut self, account: &str, name: &str, description: &str) -> R {
         let text = if description.trim().is_empty() { name } else { description };
-        self.compose(name, text, json!({ "k": "board", "n": description.trim().is_empty() }))
+        self.compose(name, text, json!({ "k": "board", "a": account.trim(), "n": description.trim().is_empty() }), "")
     }
 
-    pub fn thread_create(&mut self, account: &str, board: &str, title: &str, text: &str, who: &str) -> R {
-        self.compose(title, text, json!({ "k": "thread", "a": account.trim(), "b": board.trim(), "w": parse_who(who)? }))
+    pub fn thread_create(&mut self, account: &str, board: &str, title: &str, text: &str, who: &str, draft_id: &str) -> R {
+        self.compose(title, text, json!({ "k": "thread", "a": account.trim(), "b": board.trim(), "w": parse_who(who)? }), draft_id)
     }
 
-    pub fn reply_create(&mut self, account: &str, board: &str, thread: &str, parent: &str, text: &str, who: &str) -> R {
+    pub fn reply_create(&mut self, account: &str, board: &str, thread: &str, parent: &str, text: &str, who: &str, draft_id: &str) -> R {
         let mut m = json!({ "k": "reply", "a": account.trim(), "b": board.trim(), "t": thread.trim(), "w": parse_who(who)? });
         if !parent.trim().is_empty() {
             m["p"] = json!(parent.trim());
         }
-        self.compose("", text, m)
+        self.compose("", text, m, draft_id)
     }
 
-    pub fn edit(&mut self, account: &str, target: &str, text: &str) -> R {
-        self.compose("", text, json!({ "k": "edit", "a": account.trim(), "g": target.trim() }))
+    pub fn edit(&mut self, account: &str, board: &str, target: &str, text: &str) -> R {
+        self.compose("", text, json!({ "k": "edit", "a": account.trim(), "b": board.trim(), "g": target.trim() }), "")
     }
 
-    pub fn retract(&mut self, account: &str, target: &str) -> R {
+    pub fn retract(&mut self, account: &str, board: &str, target: &str) -> R {
         // The outbox wants text; a retract has none.
-        self.compose("", "retract", json!({ "k": "retract", "a": account.trim(), "g": target.trim() }))
+        self.compose("", "retract", json!({ "k": "retract", "a": account.trim(), "b": board.trim(), "g": target.trim() }), "")
     }
 
     pub fn mute(&mut self, key: &str) -> R {
@@ -702,10 +721,10 @@ mod tests {
     /// An account, a board, and a thread by `Uid`. Returns (account, board, thread).
     fn setup(c: &mut crate::Cairn) -> (String, String, String) {
         let acct = j(c.account_create("Asha".into(), "per_board".into()))["account"]["id"].as_str().unwrap().to_string();
-        j(c.board_create("General".into(), "Anything".into()));
+        j(c.board_create(acct.clone(), "General".into(), "Anything".into()));
         settle(c);
         let board = j(c.boards_list())["boards"][0]["id"].as_str().unwrap().to_string();
-        j(c.thread_create(acct.clone(), board.clone(), "Hello".into(), "first post".into(), who("uid", "", false)));
+        j(c.thread_create(acct.clone(), board.clone(), "Hello".into(), "first post".into(), who("uid", "", false), String::new()));
         settle(c);
         let thread = j(c.board_view(board.clone()))["threads"][0]["id"].as_str().unwrap().to_string();
         (acct, board, thread)
@@ -717,7 +736,7 @@ mod tests {
         let mut c = open(&d);
         let (acct, board, thread) = setup(&mut c);
         for w in [who("uid", "", false), who("alias", "Moss", true), who("alias", "Fern", false), who("anonymous", "", false)] {
-            j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "a reply".into(), w));
+            j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "a reply".into(), w, String::new()));
         }
         settle(&mut c);
         let b = j(c.board_view(board.clone()));
@@ -747,9 +766,9 @@ mod tests {
         let mut c = open(&d);
         let (acct, board, thread) = setup(&mut c);
         for _ in 0..3 {
-            j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "x".into(), who("anonymous", "", false)));
+            j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "x".into(), who("anonymous", "", false), String::new()));
         }
-        j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "y".into(), who("uid", "", false)));
+        j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "y".into(), who("uid", "", false), String::new()));
         settle(&mut c);
         let g = lock(&c.f);
         let f = g.as_ref().unwrap();
@@ -770,7 +789,7 @@ mod tests {
         {
             let mut c = open(&d);
             (acct, board, thread) = setup(&mut c);
-            j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "kept".into(), who("alias", "Moss", true)));
+            j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "kept".into(), who("alias", "Moss", true), String::new()));
             settle(&mut c);
             j(c.draft_save("d1".into(), "half written".into()));
             j(c.account_rotate(acct.clone()));
@@ -783,7 +802,7 @@ mod tests {
         assert_eq!(j(c.drafts_list())["drafts"][0]["text"], "half written");
         assert_eq!(j(c.outbox_list())["entries"].as_array().unwrap().len(), 3);
         // Still able to post (the account and the clock came back).
-        j(c.reply_create(acct, board, thread.clone(), String::new(), "again".into(), who("uid", "", false)));
+        j(c.reply_create(acct, board, thread.clone(), String::new(), "again".into(), who("uid", "", false), String::new()));
         settle(&mut c);
         assert_eq!(j(c.thread_view(thread))["thread"]["reply_count"], 2);
     }
@@ -796,7 +815,7 @@ mod tests {
             let mut c = open(&d);
             let (acct, b, t) = setup(&mut c);
             (board, thread) = (b, t);
-            j(c.reply_create(acct, board.clone(), thread.clone(), String::new(), "loud".into(), who("alias", "Moss", true)));
+            j(c.reply_create(acct, board.clone(), thread.clone(), String::new(), "loud".into(), who("alias", "Moss", true), String::new()));
             settle(&mut c);
             let key = j(c.thread_view(thread.clone()))["replies"][0]["post"]["author"]["key"].as_str().unwrap().to_string();
             j(c.mute(key));
@@ -814,23 +833,73 @@ mod tests {
         let mut c = open(&d);
         let (acct, board, thread) = setup(&mut c);
         let other = j(c.account_create("Bo".into(), "never".into()))["account"]["id"].as_str().unwrap().to_string();
-        j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "r1".into(), who("alias", "Fern", false)));
-        j(c.reply_create(acct.clone(), board, thread.clone(), String::new(), "anon".into(), who("anonymous", "", false)));
+        j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "r1".into(), who("alias", "Fern", false), String::new()));
+        j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "anon".into(), who("anonymous", "", false), String::new()));
         settle(&mut c);
         let t = j(c.thread_view(thread.clone()));
         let id_of = |text: &str| t["replies"].as_array().unwrap().iter().find(|r| r["post"]["text"] == text).unwrap()["post"]["id"].as_str().unwrap().to_string();
         let root = t["thread"]["post"]["id"].as_str().unwrap().to_string();
-        assert_eq!(code(c.edit(other.clone(), id_of("r1"), "hijack".into())), "invalid");
-        assert_eq!(code(c.edit(acct.clone(), id_of("anon"), "mine?".into())), "invalid");
-        j(c.edit(acct.clone(), id_of("r1"), "r1 fixed".into()));
-        j(c.edit(acct.clone(), root.clone(), "root fixed".into()));
-        j(c.retract(acct, id_of("r1")));
+        assert_eq!(code(c.edit(other.clone(), board.clone(), id_of("r1"), "hijack".into())), "invalid");
+        assert_eq!(code(c.edit(acct.clone(), board.clone(), id_of("anon"), "mine?".into())), "invalid");
+        j(c.edit(acct.clone(), board.clone(), id_of("r1"), "r1 fixed".into()));
+        j(c.edit(acct.clone(), board.clone(), root.clone(), "root fixed".into()));
+        assert_eq!(code(c.edit(acct.clone(), "00".repeat(32), root.clone(), "wrong board".into())), "not_found");
+        j(c.retract(acct.clone(), board.clone(), id_of("r1")));
         settle(&mut c);
         let t = j(c.thread_view(thread));
         assert_eq!(t["thread"]["post"]["text"], "root fixed");
         assert_eq!(t["thread"]["post"]["edited"], true);
         let r1 = t["replies"].as_array().unwrap().iter().find(|r| r["post"]["id"] == id_of("r1")).unwrap();
         assert_eq!(r1["post"]["retracted"], true);
+    }
+
+    #[test]
+    fn mine_marks_own_posts_even_anonymous_and_survives_restart() {
+        let d = Dir::new("mine");
+        let (board, thread);
+        {
+            let mut c = open(&d);
+            let (acct, b, t) = setup(&mut c);
+            (board, thread) = (b, t);
+            j(c.reply_create(acct, board.clone(), thread.clone(), String::new(), "anon".into(), who("anonymous", "", false), String::new()));
+            settle(&mut c);
+        }
+        let mut c = open(&d);
+        let t = j(c.thread_view(thread));
+        assert_eq!(t["replies"][0]["post"]["mine"], true);
+        assert_eq!(t["thread"]["post"]["mine"], true);
+        assert_eq!(j(c.board_view(board.clone()))["threads"][0]["mine"], true);
+        // A post of someone else (same replica, not in our set) is not ours.
+        let mut g = lock(&c.f);
+        g.as_mut().unwrap().mine.clear();
+        drop(g);
+        assert_eq!(j(c.board_view(board))["threads"][0]["mine"], false);
+    }
+
+    #[test]
+    fn a_draft_id_makes_one_post_and_clears_the_draft() {
+        let d = Dir::new("draftid");
+        let mut c = open(&d);
+        let (acct, board, thread) = setup(&mut c);
+        j(c.draft_save("d1".into(), "typed".into()));
+        let uid = who("uid", "", false);
+        let a = j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "typed".into(), uid.clone(), "d1".into()));
+        let b = j(c.reply_create(acct, board, thread.clone(), String::new(), "typed".into(), uid, "d1".into()));
+        assert_eq!(a["local_id"], "d1");
+        assert_eq!(b["local_id"], "d1");
+        settle(&mut c);
+        assert_eq!(j(c.thread_view(thread))["thread"]["reply_count"], 1);
+        assert!(j(c.drafts_list())["drafts"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_board_creator_is_a_moderator() {
+        let d = Dir::new("mods");
+        let mut c = open(&d);
+        let (_, board, _) = setup(&mut c);
+        let b = j(c.board_view(board));
+        assert_eq!(b["board"]["mods"].as_array().unwrap().len(), 1);
+        assert_eq!(b["board"]["mods"][0].as_str().unwrap()[..12], *b["board"]["creator"].as_str().unwrap());
     }
 
     #[test]
@@ -858,20 +927,20 @@ mod tests {
         let uid = who("uid", "", false);
         assert_eq!(code(c.account_create("  ".into(), "never".into())), "invalid");
         assert_eq!(code(c.account_create("x".into(), "sometimes".into())), "invalid");
-        assert_eq!(code(c.board_create("".into(), "d".into())), "invalid");
+        assert_eq!(code(c.board_create(acct.clone(), "".into(), "d".into())), "invalid");
         assert_eq!(code(c.board_view("zz".into())), "invalid");
         assert_eq!(code(c.board_view("00".repeat(32))), "not_found");
         assert_eq!(code(c.thread_view("00".repeat(32))), "not_found");
-        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), " ".into(), "t".into(), uid.clone())), "invalid");
-        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), " ".into(), uid.clone())), "invalid");
-        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".repeat(MAX_TEXT + 1), uid.clone())), "invalid");
-        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), "not json".into())), "invalid");
-        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), who("robot", "", false))), "invalid");
-        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), who("alias", "", false))), "invalid");
-        assert_eq!(code(c.thread_create("nobody".into(), board.clone(), "t".into(), "x".into(), uid.clone())), "not_found");
-        assert_eq!(code(c.thread_create(acct.clone(), "00".repeat(32), "t".into(), "x".into(), uid.clone())), "not_found");
-        assert_eq!(code(c.reply_create(acct.clone(), board.clone(), board.clone(), String::new(), "x".into(), uid.clone())), "not_found");
-        assert_eq!(code(c.reply_create(acct, board, thread, "xyz".into(), "x".into(), uid)), "invalid");
+        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), " ".into(), "t".into(), uid.clone(), String::new())), "invalid");
+        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), " ".into(), uid.clone(), String::new())), "invalid");
+        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".repeat(MAX_TEXT + 1), uid.clone(), String::new())), "invalid");
+        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), "not json".into(), String::new())), "invalid");
+        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), who("robot", "", false), String::new())), "invalid");
+        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), who("alias", "", false), String::new())), "invalid");
+        assert_eq!(code(c.thread_create("nobody".into(), board.clone(), "t".into(), "x".into(), uid.clone(), String::new())), "not_found");
+        assert_eq!(code(c.thread_create(acct.clone(), "00".repeat(32), "t".into(), "x".into(), uid.clone(), String::new())), "not_found");
+        assert_eq!(code(c.reply_create(acct.clone(), board.clone(), board.clone(), String::new(), "x".into(), uid.clone(), String::new())), "not_found");
+        assert_eq!(code(c.reply_create(acct, board, thread, "xyz".into(), "x".into(), uid, String::new())), "invalid");
         assert_eq!(code(c.outbox_retry("nope".into())), "not_found");
         assert_eq!(code(c.mute("short".into())), "invalid");
         // Nothing invalid reached the outbox: the board and the first thread only.
