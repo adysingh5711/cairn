@@ -75,6 +75,13 @@ pub trait CairnCoreModule: Send + 'static {
     /// dropped:{key,board,global,bad_sig,bad_pow,malformed,wrong_topic,full}},"store_error","net_error"}`.
     fn network_status(&mut self) -> String;
 
+    /// What changed since `since_rev` (a `rev` from an earlier answer; empty means never). Cheap: no view is built,
+    /// so a UI can poll it and refetch only what is dirty. Drives the same loop as the other reads.
+    /// `{"ok":true,"rev":N,"dirty":["boards","board:<id>","thread:<id>","outbox","accounts","network","drafts"]}`.
+    /// A rev that is unknown or older than the last 256 changes lists everything, with `board:*` and `thread:*`
+    /// for every board and thread view.
+    fn changes(&mut self, since_rev: String) -> String;
+
     // RustModuleContext comes from the generated scaffold, so unit tests skip it.
     #[cfg(not(test))]
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
@@ -185,6 +192,11 @@ impl CairnCoreModule for Cairn {
     }
     fn outbox_edit(&mut self, key: String) -> String {
         forum::call(&self.f, |f| f.outbox_edit(&key))
+    }
+    fn changes(&mut self, since_rev: String) -> String {
+        net::tick(&self.f);
+        let link = link::info().to_string();
+        forum::call(&self.f, |f| f.changes(&since_rev, &link))
     }
     fn network_status(&mut self) -> String {
         net::tick(&self.f);

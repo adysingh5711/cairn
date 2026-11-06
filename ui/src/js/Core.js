@@ -50,3 +50,4 @@ function outboxList(b, done) { call(b, "outbox_list", [], done) }
 function outboxRetry(b, key, done) { call(b, "outbox_retry", [key], done) }
 function outboxEdit(b, key, done) { call(b, "outbox_edit", [key], done) }
 function networkStatus(b, done) { call(b, "network_status", [], done) }
+function changes(b, rev, done) { call(b, "changes", [String(rev || "")], done) }

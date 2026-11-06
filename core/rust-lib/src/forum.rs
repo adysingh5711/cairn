@@ -14,7 +14,8 @@ use cairn_logic::reducer::{view, Author, Local, Post};
 use cairn_logic::replica::{PowCheck, Replica};
 use cairn_logic::{err_json, pow};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -96,6 +97,32 @@ pub struct Job {
     bits: u8,
 }
 
+/// Change counter behind `changes`: a revision per change and a bounded ring of what changed.
+#[derive(Default)]
+struct Rev {
+    n: u64,
+    ring: VecDeque<(u64, String)>,
+    /// Last seen replica size, and fingerprints of the outbox, the drafts and the network facts.
+    rlen: usize,
+    ob: u64,
+    dr: u64,
+    net: u64,
+}
+
+const RING: usize = 256;
+/// Stands for everything: `board:*` and `thread:*` mean every board and thread view.
+const ALL: [&str; 7] = ["boards", "board:*", "thread:*", "outbox", "accounts", "network", "drafts"];
+
+impl Rev {
+    fn bump(&mut self, tag: impl Into<String>) {
+        self.n += 1;
+        self.ring.push_back((self.n, tag.into()));
+        if self.ring.len() > RING {
+            self.ring.pop_front();
+        }
+    }
+}
+
 pub struct Forum {
     pub(crate) dir: PathBuf,
     pow: Pow,
@@ -112,6 +139,7 @@ pub struct Forum {
     pub(crate) net: crate::net::Net,
     /// Posts to mine, picked up by `call` after the lock-held operation returns.
     jobs: Vec<Job>,
+    rev: Rev,
 }
 
 pub type Shared = Arc<Mutex<Option<Forum>>>;
@@ -125,6 +153,7 @@ pub fn call(s: &Shared, op: impl FnOnce(&mut Forum) -> R) -> String {
     let mut g = lock(s);
     let Some(f) = g.as_mut() else { return err_json("internal", "the forum is not ready") };
     let r = op(f);
+    f.sync();
     for job in std::mem::take(&mut f.jobs) {
         let s = Arc::clone(s);
         std::thread::spawn(move || mine(&s, job));
@@ -255,7 +284,9 @@ impl Forum {
         };
         let mut hlc = Hlc::default();
         replica.iter().for_each(|e| hlc.observe(e.u.hlc));
-        Ok(Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![] })
+        let mut f = Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![], rev: Rev::default() };
+        (f.rev.rlen, f.rev.ob, f.rev.dr) = (f.replica.len(), f.ob_sig(), f.draft_sig());
+        Ok(f)
     }
 
     /// Entries left `Mining` by a restart get their job again. One that cannot be rebuilt goes back to a draft.
@@ -307,6 +338,7 @@ impl Forum {
         let j = acct_json(&a);
         self.accts.push(a);
         self.save_accounts()?;
+        self.rev.bump("accounts");
         Ok(json!({ "account": j }))
     }
 
@@ -314,6 +346,7 @@ impl Forum {
         let i = self.accts.iter().position(|a| acct_id(a) == id.trim()).ok_or(("not_found", "no such account".to_string()))?;
         self.accts[i].rotate();
         self.save_accounts()?;
+        self.rev.bump("accounts");
         Ok(json!({ "account": acct_json(&self.accts[i]) }))
     }
 
@@ -336,6 +369,7 @@ impl Forum {
             return invalid("too many accounts");
         }
         self.save_accounts()?;
+        self.rev.bump("accounts");
         Ok(json!({ "imported": n, "accounts": self.accts.iter().map(acct_json).collect::<Vec<_>>() }))
     }
 
@@ -572,12 +606,14 @@ impl Forum {
             let _ = serde_json::to_vec(&self.mine).map(|b| persist::write_atomic(&self.dir.join("mine.json"), &b));
         }
         if self.replica.insert(ev.clone(), now).is_ok() {
+            self.touch_event(&ev);
             let _ = self.log.append(&ev.bytes).and_then(|()| self.log.sync());
             let _ = self.ob.mined(key, &ev);
         } else {
             let _ = self.ob.edit(key, now); // refused (a cap): the text comes back as a draft
         }
         let _ = self.commit();
+        self.sync();
     }
 
     pub fn board_create(&mut self, account: &str, name: &str, description: &str) -> R {
@@ -609,7 +645,98 @@ impl Forum {
     pub fn mute(&mut self, key: &str) -> R {
         self.local.muted.insert(id_arg(key, "key")?);
         persist::save_local(&self.dir, &self.local).map_err(internal)?;
+        self.touch_views();
         Ok(json!({}))
+    }
+
+    // ---- changes ----
+
+    /// Every board and thread view may have changed.
+    fn touch_views(&mut self) {
+        ["boards", "board:*", "thread:*"].iter().for_each(|t| self.rev.bump(*t));
+    }
+
+    /// The views an event touches: the board list, its board, and its thread if we can tell.
+    pub(crate) fn touch_event(&mut self, ev: &Event) {
+        let thread = |f: &Forum, t: &Id| match f.replica.get(t).map(|e| (&e.u.body, e.id)) {
+            Some((Body::Thread { .. }, id)) => Some(id),
+            Some((Body::Reply { thread, .. }, _)) => Some(*thread),
+            _ => None,
+        };
+        let (board, th) = match &ev.u.body {
+            Body::BoardCreate { .. } => (Some(ev.id), None),
+            Body::Thread { .. } => (Some(ev.u.board), Some(ev.id)),
+            Body::Reply { thread, .. } => (Some(ev.u.board), Some(*thread)),
+            Body::Edit { target, .. } | Body::Retract { target } | Body::ModHide { target, .. } => (Some(ev.u.board), thread(self, target)),
+            Body::Link { .. } => (None, None),
+        };
+        match (board, th) {
+            (Some(b), Some(t)) => {
+                self.rev.bump("boards");
+                self.rev.bump(format!("board:{}", hex(&b)));
+                self.rev.bump(format!("thread:{}", hex(&t)));
+            }
+            (Some(b), None) if !matches!(ev.u.body, Body::Edit { .. } | Body::Retract { .. } | Body::ModHide { .. }) => {
+                self.rev.bump("boards");
+                self.rev.bump(format!("board:{}", hex(&b)));
+            }
+            _ => self.touch_views(),
+        }
+        // This event is accounted for; only a bigger jump (parked events released) needs `sync`.
+        if self.replica.len() == self.rev.rlen + 1 {
+            self.rev.rlen += 1;
+        }
+    }
+
+    fn ob_sig(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        for e in self.ob.entries() {
+            (&e.key, format!("{:?}", e.state), e.attempts, e.id, e.text.len()).hash(&mut h);
+        }
+        h.finish()
+    }
+
+    fn draft_sig(&self) -> u64 {
+        let mut h = DefaultHasher::new();
+        self.ob.drafts().for_each(|d| (&d.key, &d.title, &d.text, d.at).hash(&mut h));
+        h.finish()
+    }
+
+    /// Notice changes nobody tagged: the outbox, the drafts, events that came out of the parked pool.
+    pub(crate) fn sync(&mut self) {
+        let (ob, dr) = (self.ob_sig(), self.draft_sig());
+        if ob != self.rev.ob {
+            self.rev.ob = ob;
+            self.rev.bump("outbox");
+        }
+        if dr != self.rev.dr {
+            self.rev.dr = dr;
+            self.rev.bump("drafts");
+        }
+        if self.replica.len() != self.rev.rlen {
+            self.rev.rlen = self.replica.len();
+            self.touch_views();
+        }
+    }
+
+    /// What changed since `since` (a rev from an earlier answer). An unknown, too old or newer rev
+    /// (the ring is short, a restart resets it) lists everything. Cheap: no view is built.
+    pub fn changes(&mut self, since: &str, link: &str) -> R {
+        let net = self.net_sig(link);
+        if net != self.rev.net {
+            self.rev.net = net;
+            self.rev.bump("network");
+        }
+        let r = &self.rev;
+        let dirty: Vec<&str> = match since.trim().parse::<u64>() {
+            Ok(s) if s == r.n => vec![],
+            Ok(s) if s < r.n && r.n - s <= r.ring.len() as u64 => {
+                let mut seen = BTreeSet::new();
+                r.ring.iter().filter(|(n, t)| *n > s && seen.insert(t.as_str())).map(|(_, t)| t.as_str()).collect()
+            }
+            _ => ALL.to_vec(),
+        };
+        Ok(json!({ "rev": r.n, "dirty": dirty }))
     }
 
     // ---- drafts and outbox ----
@@ -730,6 +857,57 @@ pub(crate) mod tests {
         settle(c);
         let thread = j(c.board_view(board.clone()))["threads"][0]["id"].as_str().unwrap().to_string();
         (acct, board, thread)
+    }
+
+    fn changes(c: &mut crate::Cairn, since: &str) -> (String, Vec<String>) {
+        let v = j(c.changes(since.into()));
+        (v["rev"].to_string(), v["dirty"].as_array().unwrap().iter().map(|t| t.as_str().unwrap().to_string()).collect())
+    }
+
+    #[test]
+    fn changes_lists_what_moved_since_a_rev_and_nothing_when_idle() {
+        let d = Dir::new("changes");
+        let mut c = open(&d);
+        let (r0, _) = changes(&mut c, "");
+        assert_eq!(changes(&mut c, &r0), (r0.clone(), vec![]));
+        let (acct, board, thread) = setup(&mut c);
+        let (r1, dirty) = changes(&mut c, &r0);
+        assert!(r1.parse::<u64>().unwrap() > r0.parse::<u64>().unwrap());
+        for t in ["boards", &format!("board:{board}"), &format!("thread:{thread}"), "outbox", "accounts"] {
+            assert!(dirty.iter().any(|d| d == t), "{t} in {dirty:?}");
+        }
+        assert_eq!(changes(&mut c, &r1), (r1.clone(), vec![]));
+        // A draft save alone marks only drafts.
+        j(c.draft_save("k".into(), "typing".into()));
+        assert_eq!(changes(&mut c, &r1).1, ["drafts"]);
+        let (r2, _) = changes(&mut c, &r1);
+        j(c.reply_create(acct, board.clone(), thread.clone(), String::new(), "re".into(), who("uid", "", false), String::new()));
+        settle(&mut c);
+        let (r3, dirty) = changes(&mut c, &r2);
+        assert!(dirty.contains(&"outbox".to_string()) && dirty.contains(&format!("thread:{thread}")), "{dirty:?}");
+        assert_eq!(changes(&mut c, &r3).1, Vec::<String>::new());
+    }
+
+    #[test]
+    fn an_old_or_unknown_rev_lists_everything_and_the_ring_is_bounded() {
+        let d = Dir::new("ring");
+        let mut c = open(&d);
+        let (r0, _) = changes(&mut c, "");
+        for i in 0..200u8 {
+            j(c.mute(hex(&[i; 32])));
+        }
+        let (r1, dirty) = changes(&mut c, &r0);
+        assert_eq!(dirty, ALL);
+        assert_eq!(forum_ring_len(&c), RING);
+        // Within the ring it is a precise list; a rev from the future (after a restart) is all.
+        j(c.draft_save("k".into(), "x".into()));
+        assert_eq!(changes(&mut c, &r1).1, ["drafts"]);
+        assert_eq!(changes(&mut c, "999999999").1, ALL);
+        assert_eq!(changes(&mut c, "junk").1, ALL);
+    }
+
+    fn forum_ring_len(c: &crate::Cairn) -> usize {
+        lock(&c.f).as_ref().unwrap().rev.ring.len()
     }
 
     #[test]

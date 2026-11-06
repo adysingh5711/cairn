@@ -365,9 +365,10 @@ impl Forum {
             return; // counted by the budget, and never re-served
         }
         let (hlc, bytes) = (ev.u.hlc, ev.bytes.clone());
-        match self.replica.insert(ev, now) {
+        match self.replica.insert(ev.clone(), now) {
             Ok(Outcome::Duplicate) => {}
             Ok(_) => {
+                self.touch_event(&ev);
                 let _ = self.log.append(&bytes);
                 self.hlc.observe(hlc);
                 let b = self.net.bucket(topic);
@@ -402,6 +403,16 @@ impl Forum {
         for b in list.into_iter().take(k) {
             self.net_publish(link, topic, &Wire::Event(b));
         }
+    }
+
+    /// A fingerprint of what the Network page shows, minus the clock (`last_seen`).
+    pub(crate) fn net_sig(&self, link: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let n = &self.net;
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        (link, format!("{:?}", n.budget.counters), n.subscribed.len(), n.boards.len(), n.received_store).hash(&mut h);
+        (n.bad.sig, n.bad.pow, n.bad.malformed, n.bad.wrong_topic, n.bad.full, &n.store_err, &n.send_err).hash(&mut h);
+        h.finish()
     }
 
     /// Network page: link state, counters, last_seen, pending sends.
