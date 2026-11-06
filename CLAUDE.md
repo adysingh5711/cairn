@@ -49,8 +49,7 @@ Royal minimalism with royal abstract shapes and patterns. Quiet, generous space,
 - Testnet 0.4 can change the API. Build against the current catalog pins (Delivery 0.3.x). The re-pin is the last milestone.
 - The catalog install chain: no known issue. Proceed.
 - IP-level privacy: proceed unless LP-0026 requires it. Document the limit in the README.
-- RLN: the network is `logos.test` with a self-deployed gifter. See `docs/decisions.md` D2.
-- RLN, late-joiner history and any other open decision: an Opus advisor gives options. The user picks. Record the choice in `docs/decisions.md` (this file is committed).
+- Network is `logos.dev`. See `docs/decisions.md` D2.
 
 ## Tell the user before acting
 

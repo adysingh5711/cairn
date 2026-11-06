@@ -10,9 +10,11 @@ Date of all entries: 2026-11-06.
 
 ## D2 Network
 
-- Decision: Cairn builds for the Logos testnet (`logos.test`, RLN on). Evaluator and user memberships come from an RLN gifter (github.com/logos-co/logos-rln-gifter, LIP-158). We deploy a gifter instance. It serves only clients that pass our auth criteria. `cairn_core` passes those auth details to the RLN module when it registers. Details are pending research. `logos.dev` stays as a developer fallback only.
-- Why: The testnet has RLN on, so spam control is real. A gifter gives each user a membership without manual setup.
-- Revisit when: The research on gifter auth is done, or LIP-158 changes.
+- Decision: Cairn uses `logos.dev` (RLN off) as its network. Spam control is proof-of-work plus rate limits (architecture sections 4.2 and 5.6). The network preset is a one-line setting. `logos.test` can return if the organizers require it.
+- Why: A self-run RLN gifter needs a funded LEZ testnet payer (about 183M units, about 10 hours for the bridge deposit) and an always-on host. No public gifter exists.
+- Facts found: `delivery_module` 0.3.3 `createNode` has no gifter fields. RLN needs a separate call to `liblogos_rln_module.register_membership`. On a clean install, `liblogos_rln_module.start()` auto-provisions and waits at `awaiting_funding`. The full report is not in git.
+- Revisit when: The organizers answer, or a public gifter appears.
+- Superseded (2026-11-06): The earlier text chose `logos.test` with RLN on and our own gifter (logos-rln-gifter, LIP-158). `logos.dev` was only a fallback.
 
 ## D3 Late joiners
 
