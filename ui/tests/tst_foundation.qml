@@ -11,7 +11,9 @@ TestCase {
         compare(Tokens.t.page.toString().toLowerCase(), "#121218")
         Tokens.scheme = "light"
         compare(Tokens.t.page.toString().toLowerCase(), "#f6f3ec")
-        compare(Tokens.px(14), Tokens.baseSize)
+        // never below the design: body 14, chips 12, at Basecamp's 13 pt base or any smaller one
+        verify(Tokens.px(14) >= 14 && Tokens.sizes.body >= 13 && Tokens.sizes.cap >= 12)
+        compare(Tokens.px(14), 14 * Math.max(1, Tokens.baseSize / 13))
         Tokens.reduceMotion = true
         compare(Tokens.motion.base, 0)
         Tokens.reduceMotion = false

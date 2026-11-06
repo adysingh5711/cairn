@@ -48,9 +48,10 @@ QtObject {
     readonly property var radii: ({ card: 6, ctl: 4, chip: 3, dialog: 8 })
     readonly property var size: ({ column: 720, boards: 880, rail: 220, railIcon: 56, railRow: 40, hit: 32, railBreak: 1000, wideBreak: 1100 })
 
-    // Type: px(n) scales with the system font (the 14 px body is the base), as Pukaar does.
-    readonly property real baseSize: systemFont.font.pointSize > 0 ? systemFont.font.pointSize : 10
-    function px(n) { return baseSize * n / 14 }
+    // Type: px(n) is the designed size at Basecamp's own 13 pt system font, and grows with a larger
+    // system font. It never shrinks (Basecamp's 13 made px(14) = 13 before): body stays 14, chips 12.
+    readonly property real baseSize: systemFont.font.pointSize > 0 ? systemFont.font.pointSize : 13
+    function px(n) { return n * Math.max(1, baseSize / 13) }
     readonly property var sizes: ({ cap: px(12), small: px(13), body: px(14), lead: px(16), h3: px(18), h2: px(22), h1: px(30), hero: px(40) })
     readonly property FontMetrics systemFont: FontMetrics {}
 
