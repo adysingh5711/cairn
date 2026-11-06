@@ -1,0 +1,11 @@
+[package]
+name = "cairn_logic"
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# Standalone: plain `cargo test` here needs no Nix. Own workspace, so the parent excludes it.
+[workspace]
+
+[dependencies]
+serde_json = "1"

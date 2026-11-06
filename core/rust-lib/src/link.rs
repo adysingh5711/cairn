@@ -1,0 +1,180 @@
+//! Delivery link glue: moves bytes between `cairn_logic` and Delivery. All rules live in the
+//! logic crate. Adapted from Pukaar's `create_and_listen`, `delivered`, `flush` and `advance`.
+
+use cairn_logic::{delivery_cfg, err_json, State, Step, DEFAULT_TOPIC};
+use serde_json::json;
+use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::time::Instant;
+
+fn shared() -> MutexGuard<'static, State> {
+    static S: OnceLock<Mutex<State>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(State::default()))
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+}
+
+/// One Delivery step. Never runs in `on_context_ready`: the host authorises our calls to
+/// delivery_module only after that returns. `start` and `poll` call this, so the UI's polling is the clock.
+fn tick() {
+    let (step, preset) = {
+        let s = shared();
+        (s.next_step(Instant::now()), s.preset().to_string())
+    };
+    let Some(step) = step else { return };
+    // The lock is not held over the call, so event threads never wait on Delivery.
+    let r = match step {
+        Step::Create => io::create(&delivery_cfg(&preset)),
+        Step::Start => io::start(),
+        Step::Subscribe => io::subscribe(DEFAULT_TOPIC),
+    };
+    shared().done(step, r, Instant::now());
+}
+
+pub fn start(preset: &str) -> String {
+    shared().begin(preset);
+    tick();
+    shared().poll_json()
+}
+
+pub fn poll() -> String {
+    tick();
+    shared().poll_json()
+}
+
+pub fn send_test(topic: &str, text: &str) -> String {
+    tick();
+    // The lock stays held over send() so a messageQueued that beats our return waits for track_send.
+    let mut s = shared();
+    if let Err(e) = s.check_send(topic, text) {
+        return e;
+    }
+    match io::send(topic, text.as_bytes()) {
+        Ok(id) => {
+            s.track_send(&id);
+            json!({ "ok": true, "request_id": id }).to_string()
+        }
+        Err(e) => err_json("internal", &e),
+    }
+}
+
+#[cfg(test)]
+mod io {
+    pub fn create(_: &str) -> Result<(), String> {
+        Err("no Delivery under cargo test".into())
+    }
+    pub fn start() -> Result<(), String> {
+        Err("no Delivery under cargo test".into())
+    }
+    pub fn subscribe(_: &str) -> Result<(), String> {
+        Err("no Delivery under cargo test".into())
+    }
+    pub fn send(_: &str, _: &[u8]) -> Result<String, String> {
+        Err("no Delivery under cargo test".into())
+    }
+}
+
+#[cfg(not(test))]
+mod io {
+    use super::*;
+    use cairn_logic::{Msg, SendState, DELIVERY_TIMEOUT};
+    use serde_json::Value;
+    use crate::delivery_module::DeliveryModuleClient as D;
+    use crate::modules;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Delivery methods answer `{"success", "value", "error"}`, so a refusal ("context not
+    /// initialized") arrives as `Ok`: fold it into the error it is. Returns `value`.
+    fn delivered(method: &str, r: Result<Value, logos_rust_sdk::LogosError>) -> Result<Value, String> {
+        let v = r.map_err(|e| format!("{method}: {e}"))?;
+        match v.get("success") {
+            Some(Value::Bool(false)) => Err(format!(
+                "{method}: {}",
+                v.get("error").and_then(Value::as_str).unwrap_or("refused")
+            )),
+            _ => Ok(v.get("value").cloned().unwrap_or(Value::Null)),
+        }
+    }
+
+    /// For idempotent steps: Delivery is shared and long-lived, so "already initialized"
+    /// means the state we wanted holds.
+    fn delivered_once(method: &str, r: Result<Value, logos_rust_sdk::LogosError>) -> Result<(), String> {
+        delivered(method, r).map(drop).or_else(|e| e.contains("already ").then_some(()).ok_or(e))
+    }
+
+    /// Run `handle` on every `decode`d event from `sub`, on a thread of its own.
+    fn listen<T: 'static>(
+        sub: Result<logos_rust_sdk::EventSubscription, logos_rust_sdk::LogosError>,
+        decode: fn(&logos_rust_sdk::EventData) -> Option<T>,
+        handle: fn(T),
+    ) -> Result<(), String> {
+        let sub = sub.map_err(|e| format!("subscribe: {e}"))?;
+        std::thread::spawn(move || sub.filter_map(|ev| decode(&ev)).for_each(handle));
+        Ok(())
+    }
+
+    /// Set once our listeners exist: the SDK re-arms them when Delivery's host restarts, so a
+    /// later bring-up only redoes createNode (a second set would handle every message twice).
+    static LISTENING: AtomicBool = AtomicBool::new(false);
+
+    // ponytail: if a later listen fails after an earlier one worked, the retry adds one duplicate
+    // listener (harmless: every handler here is idempotent); split the step if that matters.
+    pub fn create(cfg: &str) -> Result<(), String> {
+        delivered_once(
+            "createNode",
+            modules().delivery_module.create_node_with_timeout(cfg, DELIVERY_TIMEOUT),
+        )?;
+        if LISTENING.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        listen(modules().delivery_module.on_node_started(), D::decode_node_started, |ev| {
+            shared().node_started(ev.success, &ev.message)
+        })?;
+        listen(modules().delivery_module.on_connection_state_changed(), D::decode_connection_state_changed, |ev| {
+            shared().connection_changed(&ev.connection_status)
+        })?;
+        listen(modules().delivery_module.on_message_received(), D::decode_message_received, |m| {
+            shared().receive(Msg {
+                hash: m.message_hash,
+                topic: m.content_topic,
+                text: String::from_utf8_lossy(&m.payload).into_owned(),
+                source: m.source,
+                ts: m.timestamp,
+            });
+        })?;
+        listen(modules().delivery_module.on_message_queued(), D::decode_message_queued, |m| {
+            shared().send_event(&m.request_id, SendState::Queued)
+        })?;
+        listen(modules().delivery_module.on_message_propagated(), D::decode_message_propagated, |m| {
+            shared().send_event(&m.request_id, SendState::Propagated)
+        })?;
+        listen(modules().delivery_module.on_message_sent(), D::decode_message_sent, |m| {
+            shared().send_event(&m.request_id, SendState::Sent)
+        })?;
+        listen(modules().delivery_module.on_message_error(), D::decode_message_error, |m| {
+            shared().send_event(&m.request_id, SendState::Error(m.error))
+        })?;
+        LISTENING.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn start() -> Result<(), String> {
+        delivered_once("start", modules().delivery_module.start_with_timeout(DELIVERY_TIMEOUT))
+    }
+
+    pub fn subscribe(topic: &str) -> Result<(), String> {
+        delivered_once(
+            "subscribe",
+            modules().delivery_module.subscribe_with_timeout(topic, DELIVERY_TIMEOUT),
+        )
+    }
+
+    /// Returns the request id.
+    pub fn send(topic: &str, payload: &[u8]) -> Result<String, String> {
+        let v = delivered("send", modules().delivery_module.send_with_timeout(topic, payload, DELIVERY_TIMEOUT))?;
+        match v {
+            Value::String(s) => Ok(s),
+            Value::Null => Err("send: no request id".into()),
+            other => Ok(other.to_string()),
+        }
+    }
+}

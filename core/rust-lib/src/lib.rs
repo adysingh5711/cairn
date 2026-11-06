@@ -1,11 +1,23 @@
 //! Logos glue for Cairn. The trait below IS the module's API: the builder
-//! derives the .lidl from it. M0-b keeps two methods to prove the build chain.
+//! derives the .lidl from it. Rules live in `./logic` (cairn_logic, testable without Nix);
+//! `link.rs` only moves bytes between that crate and Delivery.
+
+mod link;
 
 pub trait CairnCoreModule: Send + 'static {
     /// Returns `pong`.
     fn ping(&mut self) -> String;
     /// Returns the crate version, which equals `metadata.json`.
     fn version(&mut self) -> String;
+    /// Wants the Delivery link up and takes one bring-up step. `preset` is a network name, or empty
+    /// for the default. Answers the `poll` shape at once. Later steps run in `poll`.
+    fn start(&mut self, preset: String) -> String;
+    /// Sends `text` on `topic` (it must start with `/cairn/1/`). Returns `{"ok":true,"request_id":R}`,
+    /// or an error with code `invalid`, `offline` or `internal`. The send states show in `poll`.
+    fn send_test(&mut self, topic: String, text: String) -> String;
+    /// Link state, our send states and the messages received since the last poll (the queue is drained).
+    /// `{"ok":true,"link","connection","preset","topic","link_error","send_error","sends":[],"messages":[]}`.
+    fn poll(&mut self) -> String;
 
     // RustModuleContext comes from the generated scaffold, so unit tests skip it.
     #[cfg(not(test))]
@@ -28,6 +40,18 @@ impl CairnCoreModule for Cairn {
     fn version(&mut self) -> String {
         env!("CARGO_PKG_VERSION").into()
     }
+
+    fn start(&mut self, preset: String) -> String {
+        link::start(&preset)
+    }
+
+    fn send_test(&mut self, topic: String, text: String) -> String {
+        link::send_test(&topic, &text)
+    }
+
+    fn poll(&mut self) -> String {
+        link::poll()
+    }
 }
 
 #[cfg(not(test))]
@@ -45,5 +69,19 @@ mod tests {
         let mut c = Cairn;
         assert_eq!(c.ping(), "pong");
         assert_eq!(c.version(), "0.0.1");
+    }
+
+    // One test: the link state is a process-wide static.
+    #[test]
+    fn glue_reports_link_down_and_refuses_sends_without_delivery() {
+        let mut c = Cairn;
+        let v: serde_json::Value = serde_json::from_str(&c.poll()).unwrap();
+        assert_eq!(v["link"], "Down");
+        let v: serde_json::Value = serde_json::from_str(&c.start(String::new())).unwrap();
+        assert_eq!(v["preset"], "logos.dev");
+        assert!(v["link_error"].as_str().unwrap().contains("no Delivery"));
+        let r = c.send_test("/cairn/1/b0/proto".into(), "hi".into());
+        assert!(r.contains("offline"), "{r}");
+        assert!(c.send_test("/x/1/y".into(), "hi".into()).contains("invalid"));
     }
 }
