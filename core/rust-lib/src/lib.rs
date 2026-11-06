@@ -92,6 +92,14 @@ pub trait CairnCoreModule: Send + 'static {
 #[cfg(not(test))]
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/generated/provider_gen.rs"));
 
+/// Every module method runs inside this. A Rust panic that unwinds out of the cdylib aborts the
+/// Basecamp host, so it becomes an `internal` error reply instead. (The forum lock tolerates a poisoned
+/// mutex, so the next call works.)
+fn guard(f: impl FnOnce() -> String) -> String {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
+        .unwrap_or_else(|_| cairn_logic::err_json("internal", "an internal error was caught, the call did not run to the end"))
+}
+
 /// The forum sits behind one lock (`Shared`); mining workers hold a clone of it.
 #[derive(Default)]
 struct Cairn {
@@ -102,106 +110,167 @@ impl CairnCoreModule for Cairn {
     // Same file layout and resume rules as Pukaar: state lives in the per-instance persistence dir.
     #[cfg(not(test))]
     fn on_context_ready(&mut self, ctx: &RustModuleContext) {
-        forum::install(&self.f, std::path::Path::new(&ctx.instance_persistence_path), forum::PROD);
+        let _ = guard(|| {
+            forum::install(&self.f, std::path::Path::new(&ctx.instance_persistence_path), forum::PROD);
+            String::new()
+        });
     }
 
     fn ping(&mut self) -> String {
-        "pong".into()
+        guard(|| {
+            #[cfg(test)]
+            if tests::PANIC_IN_PING.load(std::sync::atomic::Ordering::SeqCst) {
+                panic!("deliberate");
+            }
+            "pong".into()
+        })
     }
 
     fn version(&mut self) -> String {
-        env!("CARGO_PKG_VERSION").into()
+        guard(|| {
+            env!("CARGO_PKG_VERSION").into()
+        })
     }
 
     fn start(&mut self, preset: String) -> String {
-        let r = link::start(&preset);
-        net::tick(&self.f);
-        r
+        guard(|| {
+            let r = link::start(&preset);
+            net::tick(&self.f);
+            r
+        })
     }
 
     fn send_test(&mut self, topic: String, text: String) -> String {
-        link::send_test(&topic, &text)
+        guard(|| {
+            link::send_test(&topic, &text)
+        })
     }
 
     fn poll(&mut self) -> String {
-        net::tick(&self.f);
-        link::poll()
+        guard(|| {
+            net::tick(&self.f);
+            link::poll()
+        })
     }
 
     fn store_query(&mut self, topic: String, since_ms: i64, limit: i64) -> String {
-        link::store_query(&topic, since_ms, limit)
+        guard(|| {
+            link::store_query(&topic, since_ms, limit)
+        })
     }
 
     fn accounts_list(&mut self) -> String {
-        forum::call(&self.f, |f| f.accounts_list())
+        guard(|| {
+            forum::call(&self.f, |f| f.accounts_list())
+        })
     }
     fn account_create(&mut self, name: String, policy: String) -> String {
-        forum::call(&self.f, |f| f.account_create(&name, &policy))
+        guard(|| {
+            forum::call(&self.f, |f| f.account_create(&name, &policy))
+        })
     }
     fn account_rotate(&mut self, id: String) -> String {
-        forum::call(&self.f, |f| f.account_rotate(&id))
+        guard(|| {
+            forum::call(&self.f, |f| f.account_rotate(&id))
+        })
     }
     fn backup_export(&mut self, password: String) -> String {
-        forum::call(&self.f, |f| f.backup_export(&password))
+        guard(|| {
+            forum::call(&self.f, |f| f.backup_export(&password))
+        })
     }
     fn backup_import(&mut self, blob: String, password: String) -> String {
-        forum::call(&self.f, |f| f.backup_import(&blob, &password))
+        guard(|| {
+            forum::call(&self.f, |f| f.backup_import(&blob, &password))
+        })
     }
     fn boards_list(&mut self) -> String {
-        net::tick(&self.f);
-        forum::call(&self.f, |f| f.boards_list())
+        guard(|| {
+            net::tick(&self.f);
+            forum::call(&self.f, |f| f.boards_list())
+        })
     }
     fn board_create(&mut self, account: String, name: String, description: String) -> String {
-        forum::call(&self.f, |f| f.board_create(&account, &name, &description))
+        guard(|| {
+            forum::call(&self.f, |f| f.board_create(&account, &name, &description))
+        })
     }
     fn board_view(&mut self, board: String) -> String {
-        net::tick(&self.f);
-        forum::call(&self.f, |f| f.board_view(&board))
+        guard(|| {
+            net::tick(&self.f);
+            forum::call(&self.f, |f| f.board_view(&board))
+        })
     }
     fn thread_view(&mut self, thread: String) -> String {
-        net::tick(&self.f);
-        forum::call(&self.f, |f| f.thread_view(&thread))
+        guard(|| {
+            net::tick(&self.f);
+            forum::call(&self.f, |f| f.thread_view(&thread))
+        })
     }
     fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String, draft_id: String) -> String {
-        forum::call(&self.f, |f| f.thread_create(&account, &board, &title, &text, &who, &draft_id))
+        guard(|| {
+            forum::call(&self.f, |f| f.thread_create(&account, &board, &title, &text, &who, &draft_id))
+        })
     }
     fn reply_create(&mut self, account: String, board: String, thread: String, parent: String, text: String, who: String, draft_id: String) -> String {
-        forum::call(&self.f, |f| f.reply_create(&account, &board, &thread, &parent, &text, &who, &draft_id))
+        guard(|| {
+            forum::call(&self.f, |f| f.reply_create(&account, &board, &thread, &parent, &text, &who, &draft_id))
+        })
     }
     fn edit(&mut self, account: String, board: String, target: String, text: String) -> String {
-        forum::call(&self.f, |f| f.edit(&account, &board, &target, &text))
+        guard(|| {
+            forum::call(&self.f, |f| f.edit(&account, &board, &target, &text))
+        })
     }
     fn retract(&mut self, account: String, board: String, target: String) -> String {
-        forum::call(&self.f, |f| f.retract(&account, &board, &target))
+        guard(|| {
+            forum::call(&self.f, |f| f.retract(&account, &board, &target))
+        })
     }
     fn mute(&mut self, key: String) -> String {
-        forum::call(&self.f, |f| f.mute(&key))
+        guard(|| {
+            forum::call(&self.f, |f| f.mute(&key))
+        })
     }
     fn draft_save(&mut self, key: String, title: String, text: String) -> String {
-        forum::call(&self.f, |f| f.draft_save(&key, &title, &text))
+        guard(|| {
+            forum::call(&self.f, |f| f.draft_save(&key, &title, &text))
+        })
     }
     fn drafts_list(&mut self) -> String {
-        forum::call(&self.f, |f| f.drafts_list())
+        guard(|| {
+            forum::call(&self.f, |f| f.drafts_list())
+        })
     }
     fn outbox_list(&mut self) -> String {
-        net::tick(&self.f);
-        forum::call(&self.f, |f| f.outbox_list())
+        guard(|| {
+            net::tick(&self.f);
+            forum::call(&self.f, |f| f.outbox_list())
+        })
     }
     fn outbox_retry(&mut self, key: String) -> String {
-        forum::call(&self.f, |f| f.outbox_retry(&key))
+        guard(|| {
+            forum::call(&self.f, |f| f.outbox_retry(&key))
+        })
     }
     fn outbox_edit(&mut self, key: String) -> String {
-        forum::call(&self.f, |f| f.outbox_edit(&key))
+        guard(|| {
+            forum::call(&self.f, |f| f.outbox_edit(&key))
+        })
     }
     fn changes(&mut self, since_rev: String) -> String {
-        net::tick(&self.f);
-        let link = link::info().to_string();
-        forum::call(&self.f, |f| f.changes(&since_rev, &link))
+        guard(|| {
+            net::tick(&self.f);
+            let link = link::info().to_string();
+            forum::call(&self.f, |f| f.changes(&since_rev, &link))
+        })
     }
     fn network_status(&mut self) -> String {
-        net::tick(&self.f);
-        let info = link::info();
-        forum::call(&self.f, |f| f.network_status(info))
+        guard(|| {
+            net::tick(&self.f);
+            let info = link::info();
+            forum::call(&self.f, |f| f.network_status(info))
+        })
     }
 }
 
@@ -214,6 +283,25 @@ pub extern "Rust" fn logos_module_install() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    pub(crate) static PANIC_IN_PING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    // One test: the flag is process-wide.
+    #[test]
+    fn a_panic_in_a_module_method_becomes_an_internal_error_reply() {
+        let mut c = Cairn::default();
+        PANIC_IN_PING.store(true, std::sync::atomic::Ordering::SeqCst);
+        let r = c.ping();
+        PANIC_IN_PING.store(false, std::sync::atomic::Ordering::SeqCst);
+        let v: serde_json::Value = serde_json::from_str(&r).unwrap();
+        assert_eq!((v["ok"].as_bool(), v["error"]["code"].as_str()), (Some(false), Some("internal")), "{r}");
+        assert_eq!(c.ping(), "pong"); // the module goes on
+        // a panic while the forum lock is held poisons it; the next call still works
+        let f = c.f.clone();
+        let r = guard(|| forum::call(&f, |_| panic!("inside the lock")));
+        assert!(r.contains("internal"), "{r}");
+        assert!(c.accounts_list().contains("\"ok\":true") || c.accounts_list().contains("not ready"));
+    }
 
     #[test]
     fn ping_and_version() {
