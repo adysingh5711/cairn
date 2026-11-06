@@ -138,18 +138,18 @@ Check: `SIZES="1024 8192 16384 32768 49152 66560" scripts/storage-two-node.sh` (
 - Not tested: sizes between 8 and 16 KiB, a second run, and a node that already has a connection to A.
 
 # M0-i: Chunked snapshots, live run (2026-11-07)
-Built from the M0-h design: the bundle is cut into parts of 8 KiB, each its own Storage blob, plus a manifest blob (part CID, sha256, size, and the sha256 of the whole). `SnapshotRef.cid` is the manifest CID; its `sha256` and `bytes` are those of the whole bundle. The cap is now 128 KiB (16 parts). Upload is one part at a time with 2 s pauses. Download: manifest (one try), then parts one at a time (the Storage node lock allows one transfer), three tries per part (waits 5 s, 15 s), progress in `network_status` (`snapshots.parts_done`, `parts_total`), verified parts kept on disk so a retry or restart skips them, `join` checks every part and the whole against the pointer, then `open` and the normal replica insert. A history node still reads each fetched blob back and re-uploads it if the read fails (parts and manifest).
+Built from the M0-h design: the bundle is cut into parts of 8 KiB, each its own Storage blob, plus a manifest blob (part CID, sha256, size, and the sha256 of the whole). `SnapshotRef.cid` is the manifest CID. Its `sha256` and `bytes` are those of the whole bundle. The cap is now 128 KiB (16 parts). Upload is one part at a time with 2 s pauses. Download: manifest (one try), then parts one at a time (the Storage node lock allows one transfer), three tries per part (waits 5 s, 15 s), progress in `network_status` (`snapshots.parts_done`, `parts_total`), verified parts kept on disk so a retry or restart skips them, `join` checks every part and the whole against the pointer, then `open` and the normal replica insert. A history node still reads each fetched blob back and re-uploads it if the read fails (parts and manifest).
 
-Check: `RUNS=1 HOLDER=1 scripts/snapshot-e2e.sh` (one run, stopped by hand at 40 minutes; node D never started). The snapshot in this run is one thread: 1 part plus the manifest, so a multi-part transfer on the live network was not tried.
+Check: `RUNS=1 HOLDER=1 scripts/snapshot-e2e.sh` (one run, stopped by hand at 40 minutes, node D never started). The snapshot in this run is one thread: 1 part plus the manifest, so a multi-part transfer on the live network was not tried.
 
 | Node | Result | Detail |
 |---|---|---|
-| A (publisher) | PASS | board and thread sent; part and manifest uploaded and announced 77 s after start; Storage address announced 107 s after start |
-| B (fresh, A online) | FAIL | no thread after 420 s; `manifest: downloadToUrl: Failed to start download` |
+| A (publisher) | PASS | board and thread sent, part and manifest uploaded and announced 77 s after start, Storage address announced 107 s after start |
+| B (fresh, A online) | FAIL | no thread after 420 s, `manifest: downloadToUrl: Failed to start download` |
 | C (history node, A online) | FAIL | same error after 420 s |
 | D (fresh, only C online) | not run | stopped at the time limit |
 
 - An earlier attempt of the same run (before the manifest got a single try, so each stale ref cost three tries) failed at B the same way, and I stopped it after B.
-- B and C each tried A's manifest CID once in the passes that I could see (a 1 KB blob, about 30 s per try) and got "failed to get manifest". The index topic also carried 7 refs of earlier runs whose holders are gone, so a fresh node spent most of 420 s on those, about 30 s each.
+- B and C each tried A's manifest CID once in the passes that were logged (a 1 KB blob, about 30 s per try) and got "failed to get manifest". The index topic also carried 7 refs of earlier runs whose holders are gone, so a fresh node spent most of 420 s on those, about 30 s each.
 - What this shows: with parts of 8 KiB or less the transfer did not become reliable on logos.dev. The first block, the manifest, did not come from an online uploader in 420 s. The stall is before the data moves, so smaller parts do not fix it. The M0-h 1 KiB result (110 s) pointed the same way.
 - What is proven: the format, the checks and the resume logic in `cargo test` (fake Storage), the Network page text in `scripts/qmltest.sh`, and the upload side on the real node (A). Not proven: any download on the live network, a history node serving a part, a snapshot of more than one part.
