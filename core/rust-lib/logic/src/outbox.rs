@@ -28,8 +28,10 @@ pub const BACKOFF_MS: [u64; 5] = [10_000, 30_000, 120_000, 600_000, 1_800_000];
 pub const JITTER_PCT: u64 = 20;
 /// Sends tried by the app alone. After the last failure the entry waits for the user's Retry.
 pub const MAX_ATTEMPTS: u32 = 6;
-/// `Sending` with no final event this long goes back to `Queued`.
-pub const SENDING_TIMEOUT_MS: u64 = 120_000;
+/// `Sending` with no final event this long goes back to `Queued` and is sent again (same bytes, same
+/// id, so receivers dedupe). Delivery's events can be lost (the SDK drops what fires while it re-arms
+/// a subscription), so the outbox never waits on them for long.
+pub const SENDING_TIMEOUT_MS: u64 = 30_000;
 pub const MAX_DRAFTS: usize = 64;
 /// Entries that are not `Sent`. A full outbox refuses `submit`.
 pub const MAX_PENDING: usize = 256;
@@ -263,7 +265,13 @@ impl Outbox {
                 _ => false,
             };
             if due {
-                e.state = State::Queued;
+                // A send that never got an answer counts as a try: after the last one the user decides.
+                let silent = matches!(e.state, State::Sending { .. }) && e.attempts >= MAX_ATTEMPTS;
+                e.state = if silent {
+                    State::Failed { reason: "no answer from the network".into(), retry_at: None, refused: false }
+                } else {
+                    State::Queued
+                };
                 changed.push(e.clone());
             }
         }
@@ -357,7 +365,7 @@ impl Outbox {
     }
 
     /// `messagePropagated` or `messageSent`. Also fine for a `Queued` entry whose answer came after
-    /// the 120 s timeout: it is done, so it is not sent again. The event bytes are no longer needed.
+    /// the Sending timeout: it is done, so it is not sent again. The event bytes are no longer needed.
     pub fn sent(&mut self, key: &str, now: u64) -> Result<(), Reject> {
         let e = self.entry_mut(key)?;
         if !matches!(e.state, State::Sending { .. } | State::Queued) {
@@ -368,6 +376,13 @@ impl Outbox {
         let e = e.clone();
         self.log.push(Rec::Entry(e));
         Ok(())
+    }
+
+    /// Our own event came back from the network (live or from the Store): it is out, whatever
+    /// Delivery's send events said. Returns the key of the entry that this made `Sent`.
+    pub fn seen(&mut self, id: &Id, now: u64) -> Option<String> {
+        let key = self.entries.iter().find(|e| e.id.as_ref() == Some(id) && matches!(e.state, State::Sending { .. } | State::Queued))?.key.clone();
+        self.sent(&key, now).ok().map(|()| key)
     }
 
     /// The user's Retry: `Failed` goes back to `Queued` with a fresh set of automatic attempts.
@@ -722,7 +737,7 @@ mod tests {
     }
 
     #[test]
-    fn sending_with_no_answer_goes_back_to_queued_after_120_s() {
+    fn sending_with_no_answer_goes_back_to_queued_after_the_timeout() {
         let (mut ob, _) = queued();
         ob.drain(1000, 0, yes, |_, _| Ok(()));
         ob.tick(1000 + SENDING_TIMEOUT_MS - 1);
@@ -731,6 +746,31 @@ mod tests {
         assert_eq!(ob.entry("a").unwrap().state, State::Queued);
         // a late answer for the first send still ends it: no third send
         ob.sent("a", 200_000).unwrap();
+    }
+
+    /// The real-run bug: Delivery's answer is lost, so the entry would say "sending" for good.
+    #[test]
+    fn lost_send_events_never_leave_an_entry_sending() {
+        let (mut ob, e) = queued();
+        let (mut now, mut sends) = (1000, vec![]);
+        // no messagePropagated/messageSent ever arrives: bounded resends of the same bytes, then Failed
+        for _ in 0..20 {
+            ob.tick(now);
+            ob.drain(now, 0, yes, |_, b| {
+                sends.push(b.to_vec());
+                Ok(())
+            });
+            now += SENDING_TIMEOUT_MS;
+        }
+        assert_eq!(sends.len(), MAX_ATTEMPTS as usize);
+        assert!(sends.iter().all(|b| *b == e.bytes), "same bytes, so the same id");
+        assert!(matches!(ob.entry("a").unwrap().state, State::Failed { retry_at: None, refused: false, .. }));
+        // the user's Retry, and this time our own event comes back on the subscription: Sent
+        ob.retry("a").unwrap();
+        ob.drain(now, 0, yes, |_, _| Ok(()));
+        assert_eq!(ob.seen(&e.id, now + 50).as_deref(), Some("a"));
+        assert_eq!(ob.entry("a").unwrap().state, State::Sent { at: now + 50 });
+        assert_eq!(ob.seen(&e.id, now + 60), None, "once");
     }
 
     #[test]

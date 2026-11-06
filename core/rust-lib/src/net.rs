@@ -9,7 +9,7 @@
 use crate::forum::{self, now_ms, Forum, Shared};
 use cairn_logic::budget::{self, Budget, Digest};
 use cairn_logic::event::{self, Body, DecodeError, Id};
-use cairn_logic::outbox::{SendError, State};
+use cairn_logic::outbox::{self, SendError, State};
 use cairn_logic::persist;
 use cairn_logic::replica::{Outcome, Reject};
 use cairn_logic::sync::{self, DIR_TOPIC};
@@ -374,6 +374,10 @@ impl Forum {
             return self.net.bad.wrong_topic += 1;
         }
         if self.replica.get(&ev.id).is_some() {
+            // Our own post came back from the network: it is out, even if Delivery's send events were lost.
+            if let Some(key) = self.ob.seen(&ev.id, now) {
+                self.net.anon_at.remove(&key);
+            }
             if !store {
                 // A peer sent it live: whoever asked for it has it. Our answer for it is not needed.
                 self.net.pending.iter_mut().filter(|p| p.topic == topic).for_each(|p| p.ids.retain(|i| *i != ev.id));
@@ -507,6 +511,8 @@ mod tests {
         up: Vec<bool>,
         /// Live delivery to this node is lost (the Store still has it).
         deaf: Vec<bool>,
+        /// Delivery's send events (messagePropagated, messageSent) are lost, as during a re-arm.
+        mute: bool,
         /// The Store keeps these.
         log: Vec<(String, Vec<u8>)>,
         next: u64,
@@ -550,7 +556,9 @@ mod tests {
                     b.inbox[n].push(m);
                 }
             }
-            b.outc[self.0].push((id.clone(), SendState::Sent));
+            if !b.mute {
+                b.outc[self.0].push((id.clone(), SendState::Sent));
+            }
             Ok(id)
         }
         fn take_in(&mut self) -> Vec<Msg> {
@@ -644,6 +652,35 @@ mod tests {
         assert_eq!(tv["thread"]["reply_count"], 1);
         assert_eq!(tv["replies"][0]["post"]["text"], "hi back");
         assert!(b.outbox().iter().all(|e| e["state"] == "sent"));
+    }
+
+    /// The real-run bug: Delivery's send events are lost, the post is out all the same.
+    #[test]
+    fn a_post_whose_send_events_are_lost_turns_sent_when_it_comes_back() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let (mut a, mut b) = (node(&bus, "mute-a"), node(&bus, "mute-b"));
+        let mut t = start_time();
+        bus.lock().unwrap().mute = true;
+        let (acct, board) = account_board(&mut a);
+        run(&mut [&mut a, &mut b], &mut t, 3);
+        // the board came back on our own directory subscription: sent, no resend
+        assert!(a.outbox().iter().all(|e| e["state"] == "sent"), "{:?}", a.outbox());
+        // deaf too: nothing confirms the thread, so it is sent again with the same id, then Failed
+        bus.lock().unwrap().deaf[0] = true;
+        j(a.c.thread_create(acct, board.clone(), "Quiet".into(), "no answer".into(), who("uid", "", false), String::new()));
+        settle(&mut a.c);
+        run(&mut [&mut a, &mut b], &mut t, 2);
+        assert_eq!(a.outbox().last().unwrap()["state"], "sending");
+        run(&mut [&mut a, &mut b], &mut t, 6 * 31);
+        assert_eq!(events_sent(&bus, 0), 1 + outbox::MAX_ATTEMPTS as usize);
+        assert_eq!(a.outbox().last().unwrap()["state"], "failed");
+        assert_eq!(b.threads(&board), 1, "B has it once");
+        // Retry, and this time it comes back: sent
+        bus.lock().unwrap().deaf[0] = false;
+        let key = a.outbox().last().unwrap()["key"].as_str().unwrap().to_string();
+        j(a.c.outbox_retry(key));
+        run(&mut [&mut a, &mut b], &mut t, 2);
+        assert_eq!(a.outbox().last().unwrap()["state"], "sent");
     }
 
     #[test]
