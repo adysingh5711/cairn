@@ -17,7 +17,7 @@ Check: `scripts/two-node.sh`. Result: PASS.
 - **Does Delivery's data dir persist?** Yes. The path is `<persistence-path>/delivery_module/<instance-id>/data/messaging.db` (with `-wal` and `-shm` files). With `logoscore`, `--persistence-path` sets the base. The file holds one table, `kv`. After a restart of A, the row `recv.backfill.v1` / `last-online` is there and has a new value. The log shows `recv service backfilling missed messages after coming back online` after each start. There are no separate backfill files.
 
 ## Limits and risks
-- The node key is not set. The log says `No node key provided, generated a new one; identity will not persist across restarts`. The peer identity changes at each start. The `last-online` row stays.
+- The node key is not set. The log says `No node key provided, generated a new one`, and that the identity will not persist across restarts. The peer identity changes at each start. The `last-online` row stays.
 - The `<instance-id>` folder name is stable across a restart of one daemon in a run. It was a new value in each new run, because the script wipes the work dir. Check that Basecamp keeps the same id across its own restarts.
 - After the restart, A's `poll` showed no old messages. Backfill did not replay the earlier test message. Cairn must keep its own copy of posts.
 - Delivery picks random ports. Two nodes on one machine do not clash.
@@ -98,4 +98,15 @@ Plain `storage_put_test` / `storage_get_test` on three logoscore hosts, then `st
 - D (A stopped, C online): `timed out waiting for Storage` after 76 s, not `Failed to start download`. So D found the manifest (C advertises and serves it) and then had no source for the data block.
 - Finding: `exists(cid)` and `getAdvertise` answer for the manifest only. A node with a cancelled or partial download keeps the manifest, announces it, and looks like a holder. A check of "C holds the blob" must use `space`/`manifests` plus a local read (`downloadToUrl` with `local=true`), not `exists`.
 - Not yet proven: whether a C whose download completed (the M0-g case) holds the data block. In M0-g, D got `Failed to start download` (no manifest at all), which this run did not reproduce. `fetch` was not tested: the fetch variant of the script called `storage_module` before cairn had started the node ("Storage context not initialized").
-- Next step: in `store_blob::download`, after a successful download, read the blob back with `local=true`; if that fails, `upload` the verified bytes again (same bytes, same file name, so the same CID). Then rerun `scripts/snapshot-e2e.sh` with the C-only step twice.
+- Done in `921b59e` (next step of this run): in `store_blob::download`, after a successful download, read the blob back with `local=true`. If that fails, `upload` the verified bytes again (same bytes, same file name, so the same CID). Then rerun `scripts/snapshot-e2e.sh` with the C-only step twice.
+
+## Run of the fix, 2026-11-07 (`HOLDER=1 RUNS=2 scripts/snapshot-e2e.sh`, stopped in run 2)
+Code: `921b59e`. A download now gets 120 s (was 60 s). After a checked download the node reads the blob back with `local=true`, and uploads the bytes again if that read fails. A failed or cancelled download was already retried (15 s, doubling, at most 10 min).
+- `scripts/forum-e2e.sh`: 12 PASS, 0 FAIL.
+- Snapshot run 1: A steps 4 PASS (snapshot announced 44 s after start, Storage address after 74 s). B recovers with A online: FAIL after 420 s. C fetches the snapshot with A online: FAIL after 420 s. D recovers with only C online: FAIL after 420 s.
+- Snapshot run 2: A board PASS, A thread FAIL (not sent in 60 s), snapshot announced PASS (75 s), address PASS (103 s), B recovers with A online: FAIL after 420 s. Stopped by hand here (about 50 min of the 60 min budget), so C and D of run 2 did not run.
+- Total: 6 PASS, 5 FAIL for the snapshot script, plus 12 PASS for the forum script. The steps that matter, B, C and D, are 0 of 4.
+- Cause seen in the logs: the download of A's blob stalls with A online. Node A has both blocks (`space` shows 2 blocks) and a blockexc connection to the fetching node opens. The data block does not arrive, our 120 s limit cancels the session, and the Storage log says `Failed to STREAM: Read stream failed`. The same happened for B and for C. So no second node ever finished a download, and the read-back and re-upload code never ran.
+- Same script on 2026-11-06 (M0-g): B recovered in 263 s with a 60 s limit. A guess, not proven: a stalled stream is cut sooner by the shorter limit and the retry opens a new stream that works. A 120 s limit gave about two tries of A's blob in 420 s. The fixer saw downloads of 16 to 78 s that did finish.
+- Not proven: that a history node can serve a blob after the first uploader goes offline. Not proven: that it cannot. Do not claim "Storage 3.0.2 cannot make a second node a provider": this run never reached that question.
+- Next: rerun with the limit at 60 s and the retry as is, to test the guess. Then rerun the C-only step. Try `fetch(cid, ...)` only if the re-upload fails after a completed download.
