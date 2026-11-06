@@ -1,4 +1,6 @@
-# Forum app for Logos (LP-0026)
+# Cairn: a private forum for Logos (LP-0026)
+
+A cairn is a pile of stones travellers add to without signing them. Posts are stones, the author is optional, a latecomer can read the whole pile.
 
 Decentralized, privacy-first forum on the Logos stack (Delivery, Storage, optional Chat), shipped as a Basecamp app for testnet 0.4. Requirements: `docs/ideation/LP-0026.md`. Architecture: `docs/ideation/final architecture.md`. Both are local planning notes and are gitignored. Read the architecture sections you need. Do not read the whole file.
 
