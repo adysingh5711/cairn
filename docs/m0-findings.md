@@ -88,4 +88,14 @@ Date: 2026-11-06. Check: `scripts/snapshot-e2e.sh` (RUNS=1 so far), unit tests i
 ## Open problem
 - `downloadToUrl` to a file probably does not keep the blocks in the node store, so a downloaded blob is not re-advertised. The storage_module has `fetch(cid, bool, bool)` and `exists(cid)`. The history node probably must call `fetch`. Not tried: out of time. Until then, only the node that uploaded a snapshot is a proven holder. The spike finding "a second node must have fetched it first" is not yet proven.
 - Runs 2 and 3 of `scripts/snapshot-e2e.sh` were not done.
-- Refs are in memory: a restart hears them again. A flood of fake refs for today can push out older real ones (1 per 5 s intake).
+- Refs: fixed (`b052930`). They persist in `snapshot_refs.json`, at most 8 per board (refs are unsigned and Delivery names no sender, so the board stands in for the announcer) and 64 in all, ranked by (verified import, day, fewest failures).
+
+## Diagnostic run, 2026-11-06 (storage only, A uploads, C downloads, A stops, D downloads)
+Plain `storage_put_test` / `storage_get_test` on three logoscore hosts, then `storage_module exists`, `getAdvertise`, `manifests`, `space`, `debug` on each.
+- Our `downloadToUrl` call already passes `advertise=true` (`[cid, path, local=false, 65536, isPrivate=false, advertise=true]`). So "the history node does not advertise" is not the cause by itself.
+- A after upload: `exists` true, `getAdvertise` true, `space.totalBlocks` 2 (manifest + data block), 65660 bytes used. Relay address after 33-34 s.
+- C: the download job timed out at 60 s (`Failed to STREAM: Read stream failed` in the Storage log after our `downloadCancel`). Afterwards C has `exists` true and `getAdvertise` true, but `space.totalBlocks` 1 and 124 bytes used: only the manifest. Same 30 s later.
+- D (A stopped, C online): `timed out waiting for Storage` after 76 s, not `Failed to start download`. So D found the manifest (C advertises and serves it) and then had no source for the data block.
+- Finding: `exists(cid)` and `getAdvertise` answer for the manifest only. A node with a cancelled or partial download keeps the manifest, announces it, and looks like a holder. A check of "C holds the blob" must use `space`/`manifests` plus a local read (`downloadToUrl` with `local=true`), not `exists`.
+- Not yet proven: whether a C whose download completed (the M0-g case) holds the data block. In M0-g, D got `Failed to start download` (no manifest at all), which this run did not reproduce. `fetch` was not tested: the fetch variant of the script called `storage_module` before cairn had started the node ("Storage context not initialized").
+- Next step: in `store_blob::download`, after a successful download, read the blob back with `local=true`; if that fails, `upload` the verified bytes again (same bytes, same file name, so the same CID). Then rerun `scripts/snapshot-e2e.sh` with the C-only step twice.
