@@ -1,7 +1,7 @@
 //! Hybrid logical clock, 48-bit ms | 16-bit counter in one u64 (architecture 4.1).
 //! Pure: the caller passes the wall clock, so tests need no real time. Idea from JZ `hlc.h`.
 
-const CTR_BITS: u32 = 16;
+pub const CTR_BITS: u32 = 16;
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Hlc(u64);

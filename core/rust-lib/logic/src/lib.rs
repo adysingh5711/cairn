@@ -12,6 +12,7 @@ pub mod persist;
 pub mod pow;
 pub mod reducer;
 pub mod replica;
+pub mod snapshot;
 pub mod store;
 pub mod sync;
 pub mod wire;
