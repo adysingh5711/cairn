@@ -2,7 +2,11 @@
 //! No IO and no Logos types, so a plain `cargo test` covers it. Adapted from Pukaar
 //! (`pukaar_core/rust-lib/src/lib.rs` Link, `advance`, and `sync::lost_node`).
 
+pub mod event;
+pub mod hlc;
+pub mod pow;
 pub mod store;
+pub mod wire;
 
 use serde_json::{json, Value};
 use std::collections::{HashSet, VecDeque};
