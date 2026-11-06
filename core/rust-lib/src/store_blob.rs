@@ -431,6 +431,48 @@ fn spawn_job(kind: &'static str, work: impl FnOnce(&Blobs) -> Result<Value, Stri
     id
 }
 
+/// The end of a `submit_*` call, read with `take_done`.
+pub enum Done {
+    /// The CID.
+    Put(Result<String, String>),
+    /// The bytes, already checked against the sha256 given to `submit_get`.
+    Get(Result<Vec<u8>, String>),
+}
+
+static DONE: Mutex<Vec<(u64, Done)>> = Mutex::new(Vec::new());
+/// Past this many unread results the oldest goes (the caller keeps one transfer of each kind in flight).
+const MAX_DONE: usize = 16;
+
+fn submit(work: impl FnOnce(&Blobs) -> Done + Send + 'static, fail: fn(String) -> Done) -> u64 {
+    let id = JOB_SEQ.fetch_add(1, Ordering::Relaxed);
+    std::thread::spawn(move || {
+        let d = match blobs() {
+            Ok(b) => work(b),
+            Err(e) => fail(e),
+        };
+        let mut q = DONE.lock().unwrap_or_else(|e| e.into_inner());
+        if q.len() >= MAX_DONE {
+            q.remove(0);
+        }
+        q.push((id, d));
+    });
+    id
+}
+
+/// Upload on a worker thread; the CID (or the error) comes back through `take_done`.
+pub fn submit_put(bytes: Vec<u8>) -> u64 {
+    submit(move |b| Done::Put(b.upload(&bytes)), |e| Done::Put(Err(e)))
+}
+
+/// Download `cid` on a worker thread, checked against `want`.
+pub fn submit_get(cid: String, want: [u8; 32]) -> u64 {
+    submit(move |b| Done::Get(b.download(&cid, Some(want))), |e| Done::Get(Err(e)))
+}
+
+pub fn take_done() -> Vec<(u64, Done)> {
+    std::mem::take(&mut *DONE.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 pub fn put_test(text: &str) -> u64 {
     let text = text.as_bytes().to_vec();
     spawn_job("put", move |b| {

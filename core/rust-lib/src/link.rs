@@ -152,6 +152,15 @@ impl crate::net::Wirelink for Live {
     fn info(&mut self) -> serde_json::Value {
         shared().info()
     }
+    fn blob_put(&mut self, bytes: Vec<u8>) -> u64 {
+        crate::store_blob::submit_put(bytes)
+    }
+    fn blob_get(&mut self, cid: &str, sha256: [u8; 32]) -> u64 {
+        crate::store_blob::submit_get(cid.to_string(), sha256)
+    }
+    fn blob_done(&mut self) -> Vec<(u64, crate::store_blob::Done)> {
+        crate::store_blob::take_done()
+    }
 }
 
 #[cfg(test)]

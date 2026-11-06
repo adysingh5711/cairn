@@ -8,7 +8,7 @@
 //! events are dropped and counted). Digest suppression adapts Pukaar's `should_answer` idea (fewer
 //! copies of the same repair), but by what we heard, not by election.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 
 pub type Digest = Vec<(u32, u32, [u8; 8])>;
 
@@ -50,6 +50,12 @@ pub const KEY_PER_10MIN: u32 = 20;
 pub const KEY_PER_DAY: u32 = 200;
 pub const BOARD_PER_MIN: u32 = 300;
 pub const GLOBAL_PER_MIN: u32 = 600;
+/// Storage snapshots: one per board per day (`try_snapshot`), and at most this many an hour in all.
+pub const SNAPSHOTS_PER_HOUR: u32 = 12;
+/// A snapshot waits a random 30 s to 5 min, so that one node of many publishes it (suppression).
+pub const SNAPSHOT_WAIT_MS: (u64, u64) = (30 * SEC, 5 * MIN);
+/// Incoming `SnapshotRef` messages (unsigned): a burst of 20, then one per 5 s.
+pub const REF_IN: (f64, f64) = (20.0, 0.2);
 const KEYS_MAX: usize = 10_000;
 const BOARDS_MAX: usize = 1_000;
 
@@ -164,6 +170,8 @@ pub struct Counters {
     pub suppressed: u64,
     /// Incoming Digest or Have messages ignored by the intake limits.
     pub dropped_intake: u64,
+    /// Snapshots we uploaded and announced.
+    pub snapshots: u64,
 }
 
 /// Intake limit of one kind of unsigned message: a bucket per topic and one for all topics.
@@ -184,6 +192,12 @@ impl Intake {
         let t = self.per.entry(bucket).or_insert_with(|| Bucket::new(cap, rate, now));
         t.available(now) >= 1.0 && self.global.available(now) >= 1.0 && t.take(1.0, now) && self.global.take(1.0, now)
     }
+}
+
+/// Random wait before we publish a snapshot nobody has announced (30 s to 5 min).
+#[must_use]
+pub fn snapshot_wait(r: u64) -> u64 {
+    SNAPSHOT_WAIT_MS.0 + r % (SNAPSHOT_WAIT_MS.1 - SNAPSHOT_WAIT_MS.0 + 1)
 }
 
 /// Random wait before a Have answer (0 to `ANSWER_WAIT_MS`), so peers do not all answer at once.
@@ -211,6 +225,9 @@ pub struct Budget {
     have_in: Intake,
     reserve: Window,
     store: Window,
+    snap: Window,
+    snap_done: HashSet<([u8; 32], u32)>,
+    ref_in: Bucket,
     have: HashMap<(u8, u32), u64>,
     sched: HashMap<u8, Sched>,
     keys: HashMap<[u8; 32], (Window, Window)>,
@@ -233,6 +250,9 @@ impl Budget {
             have_in: Intake::new(HAVE_IN_TOPIC, HAVE_IN_GLOBAL, now),
             reserve: Window::new(RESERVE_PER_MIN, MIN),
             store: Window::new(STORE_QUERIES_PER_HOUR, 60 * MIN),
+            snap: Window::new(SNAPSHOTS_PER_HOUR, 60 * MIN),
+            snap_done: HashSet::new(),
+            ref_in: Bucket::new(REF_IN.0, REF_IN.1, now),
             have: HashMap::new(),
             sched: HashMap::new(),
             keys: HashMap::new(),
@@ -366,6 +386,34 @@ impl Budget {
         self.reserve.add(now, 1);
         self.publish(now, 1);
         true
+    }
+
+    /// May we upload a snapshot of `(board, day)` now? One per board and day for the life of the
+    /// process, and `SNAPSHOTS_PER_HOUR` in all. Call `note_snapshot` once it is announced.
+    pub fn try_snapshot(&mut self, board: &[u8; 32], day: u32, now: u64) -> bool {
+        let ok = !self.snap_done.contains(&(*board, day)) && self.snap.room(now) > 0;
+        self.counters.deferred += u64::from(!ok);
+        ok
+    }
+
+    /// The snapshot of `(board, day)` is announced: this slot is spent. The ref is one published message.
+    pub fn note_snapshot(&mut self, board: &[u8; 32], day: u32, now: u64) {
+        // ponytail: forgotten at restart, so a restarted node may announce the same day again
+        // (same bytes, same CID). Persist the set if that shows up in the logs.
+        if self.snap_done.len() >= 4096 {
+            self.snap_done.clear();
+        }
+        self.snap_done.insert((*board, day));
+        self.snap.add(now, 1);
+        self.counters.snapshots += 1;
+        self.publish(now, 1);
+    }
+
+    /// A `SnapshotRef` arrived (unsigned): look at it? Call this before any work on it.
+    pub fn allow_ref_in(&mut self, now: u64) -> bool {
+        let ok = self.ref_in.available(now) >= 1.0 && self.ref_in.take(1.0, now);
+        self.counters.dropped_intake += u64::from(!ok);
+        ok
     }
 
     /// A store query page. Does not count against the publish ceiling: it is a request to the
@@ -781,5 +829,26 @@ mod tests {
         assert!(open_digests <= 8 * N, "open digests {open_digests}");
         assert!(active_digests <= 330, "active digests {active_digests}");
         assert!(idle_digests <= 120, "idle digests {idle_digests}");
+    }
+
+    #[test]
+    fn one_snapshot_per_board_and_day_and_twelve_an_hour() {
+        let mut b = Budget::new(0);
+        let (x, y) = ([1u8; 32], [2u8; 32]);
+        assert!(b.try_snapshot(&x, 5, 0));
+        b.note_snapshot(&x, 5, 0);
+        assert!(!b.try_snapshot(&x, 5, 1), "same board and day");
+        assert!(b.try_snapshot(&x, 6, 1) && b.try_snapshot(&y, 5, 1));
+        for d in 10..21 {
+            assert!(b.try_snapshot(&y, d, 2));
+            b.note_snapshot(&y, d, 2);
+        }
+        assert_eq!(b.counters.snapshots, 12);
+        assert!(!b.try_snapshot(&y, 99, 3), "hourly ceiling");
+        assert!(b.try_snapshot(&y, 99, 61 * 60_000), "the window moves on");
+        assert!((30_000..=300_000).contains(&snapshot_wait(0)) && snapshot_wait(u64::MAX) <= 300_000);
+        let mut b = Budget::new(0);
+        let n = (0..100).filter(|_| b.allow_ref_in(0)).count();
+        assert_eq!(n, 20, "burst of 20");
     }
 }

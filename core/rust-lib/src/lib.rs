@@ -65,7 +65,8 @@ pub trait CairnCoreModule: Send + 'static {
     fn unmute(&mut self, key: String) -> String;
     /// `{"ok":true,"mutes":[{key,fingerprint,label}]}`: `label` is `uid ab12..` or `Name (ab12..)` when a post of the key shows a name.
     fn mutes_list(&mut self) -> String;
-    /// `{"ok":true,"prefs":{theme,reduce_motion,last_modes,rail_collapsed}}`. `theme`: `dark`, `light` or `system`
+    /// `{"ok":true,"prefs":{theme,reduce_motion,last_modes,rail_collapsed,history_node}}`. `history_node` (default false) makes this node
+    /// download and keep every announced Storage snapshot (docs/history-node.md). `theme`: `dark`, `light` or `system`
     /// (the default); `last_modes` maps a board id to `uid`, `alias` or `anonymous`. Kept in `prefs.json`.
     fn prefs_get(&mut self) -> String;
     /// `patch` is a JSON object with any of those keys: only those change, unknown keys are ignored, a bad value
@@ -91,7 +92,9 @@ pub trait CairnCoreModule: Send + 'static {
 
     /// The Network page: `{"ok":true,"link","connection","preset","link_error","send_error","peers":null,"topics":[],
     /// "boards","last_seen" (Unix ms),"outbox_pending","counters":{sent,deferred,received,received_store,suppressed,
-    /// dropped:{key,board,global,intake,bad_sig,bad_pow,malformed,wrong_topic,full}},"store_error","net_error"}`.
+    /// dropped:{key,board,global,intake,bad_sig,bad_pow,malformed,wrong_topic,full}},"store_error","net_error",
+    /// "snapshot_state" (`idle`, `waiting`, `uploading`, `downloading`, `fetching`, `imported`, `failed`),"snapshot_error",
+    /// "snapshots":{history_node,refs,published,imported_refs,imported_events,rejected}}`.
     fn network_status(&mut self) -> String;
 
     /// What changed since `since_rev` (a `rev` from an earlier answer; empty means never). Cheap: no view is built,

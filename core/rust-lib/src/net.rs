@@ -4,15 +4,20 @@
 //!
 //! Threading follows Pukaar: Delivery is called only from `tick`, which runs inside module calls
 //! (`poll`, `start`, the Network page and the views). Listener threads only fill queues in `link.rs`.
-//! Topics: `/cairn/1/<board id hex>/proto` per board, `/cairn/1/dir/proto` for board announcements.
+//! Topics: `/cairn/1/<board id hex>/proto` per board, `/cairn/1/dir/proto` for board announcements,
+//! `/cairn/1/idx/proto` for `SnapshotRef` (Storage snapshots, `snapshot.rs`). Storage runs on worker
+//! threads (`store_blob::submit_*`): a round only starts a transfer and reads finished ones, so
+//! Delivery never waits for Storage.
 
 use crate::forum::{self, now_ms, Forum, Shared};
+use crate::store_blob::Done;
 use cairn_logic::budget::{self, Budget, Digest};
 use cairn_logic::event::{self, Body, DecodeError, Id};
 use cairn_logic::outbox::{self, SendError, State};
 use cairn_logic::persist;
 use cairn_logic::replica::{Outcome, Reject};
-use cairn_logic::sync::{self, DIR_TOPIC};
+use cairn_logic::snapshot::{self, SnapshotRef};
+use cairn_logic::sync::{self, DIR_TOPIC, IDX_TOPIC};
 use cairn_logic::wire::{Wire, MAX_HAVE};
 use cairn_logic::{Msg, SendState};
 use serde_json::{json, Value};
@@ -44,6 +49,11 @@ pub trait Wirelink {
     /// Store catch-up for one topic. Slow: the caller does not hold the forum lock.
     fn store(&mut self, topic: &str, since_ms: i64) -> Result<Vec<Msg>, String>;
     fn info(&mut self) -> Value;
+    /// Start an upload on a worker thread. Returns the ticket that `blob_done` reports.
+    fn blob_put(&mut self, bytes: Vec<u8>) -> u64;
+    /// Start a download of `cid`, checked against `sha256`. Returns the ticket.
+    fn blob_get(&mut self, cid: &str, sha256: [u8; 32]) -> u64;
+    fn blob_done(&mut self) -> Vec<(u64, Done)>;
 }
 
 /// Events dropped on receipt, by reason (the flood caps are counted in `Budget`).
@@ -65,7 +75,60 @@ struct Pending {
     due: u64,
 }
 
+const MAX_REFS: usize = 64;
+/// A fresh node fetches at most this many snapshots in a row on its first start.
+const GIVE_UP_IMPORT: u32 = 12;
+/// A node that only checks a ref before it stays quiet gives up sooner.
+const GIVE_UP_CHECK: u32 = 3;
+const SNAP_SCAN_MS: u64 = 30_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RefStatus {
+    /// Heard, not yet fetched.
+    Heard,
+    /// Fetched and imported (our own too). Suppresses our publication.
+    Done,
+    /// Wrong bytes, a lie inside, or no holder after many tries. Suppresses nothing.
+    Bad,
+}
+
+struct RefState {
+    r: SnapshotRef,
+    status: RefStatus,
+    fails: u32,
+    next: u64,
+}
+
+/// Retry wait: 15 s, doubling, at most 10 min.
+fn backoff(fails: u32) -> u64 {
+    (15_000u64 << fails.min(6)).min(600_000)
+}
+
+/// The Storage snapshot layer (D3, D8). In memory only: a restart hears the refs again.
+#[derive(Default)]
+struct Snap {
+    /// (day, board, cid): the newest day sorts last.
+    refs: BTreeMap<(u32, Id, String), RefState>,
+    /// (board, day) -> when to publish (u64::MAX while the upload runs), and failures so far.
+    due: BTreeMap<(Id, u32), (u64, u32)>,
+    scan_at: u64,
+    /// The upload in flight: ticket and the pointer (cid empty until done).
+    put: Option<(u64, SnapshotRef)>,
+    get: Option<(u64, (u32, Id, String))>,
+    /// The replica was empty at start: fetch every announced snapshot.
+    fresh: bool,
+    /// Test flag `CAIRN_SNAPSHOT_ONLY`: follow the index topic only, so history can come only from snapshots.
+    only_idx: bool,
+    /// Test flag `CAIRN_SNAPSHOT_DELAY_MS`: the wait before we publish.
+    delay: Option<u64>,
+    imported_refs: u64,
+    imported_events: u64,
+    rejected: u64,
+    err: Option<String>,
+}
+
 pub struct Net {
+    snap: Snap,
     budget: Budget,
     pending: Vec<Pending>,
     subscribed: HashSet<String>,
@@ -96,7 +159,14 @@ pub struct Net {
 impl Net {
     pub fn new(dir: &Path, now: u64) -> Net {
         let last_seen = std::fs::read(dir.join(LAST_SEEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(0);
+        let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        let snap = Snap {
+            only_idx: env("CAIRN_SNAPSHOT_ONLY").is_some(),
+            delay: env("CAIRN_SNAPSHOT_DELAY_MS").and_then(|v| v.parse().ok()),
+            ..Snap::default()
+        };
         Net {
+            snap,
             budget: Budget::new(now),
             pending: vec![],
             subscribed: HashSet::new(),
@@ -120,6 +190,11 @@ impl Net {
             bad: Bad::default(),
             received_store: 0,
         }
+    }
+
+    /// The replica was empty at start: this node fetches every announced snapshot.
+    pub(crate) fn set_fresh(&mut self, fresh: bool) {
+        self.snap.fresh = fresh;
     }
 
     fn bucket(&mut self, topic: &str) -> u8 {
@@ -166,9 +241,12 @@ impl Forum {
         self.net.boards.extend(found);
     }
 
-    /// Directory first, then every known board.
+    /// Directory first, then the index, then every known board.
     fn net_topics(&self) -> Vec<String> {
-        std::iter::once(DIR_TOPIC.to_string()).chain(self.net.boards.iter().map(sync::board_topic)).collect()
+        if self.net.snap.only_idx {
+            return vec![IDX_TOPIC.to_string()];
+        }
+        [DIR_TOPIC.to_string(), IDX_TOPIC.to_string()].into_iter().chain(self.net.boards.iter().map(sync::board_topic)).collect()
     }
 
     /// Our events on `topic`.
@@ -236,6 +314,7 @@ impl Forum {
         }
         self.net_scan_boards();
         self.net_answer(link, now);
+        self.net_snapshots(link, now);
         // 3. send results
         for (id, st) in link.take_outcomes() {
             let Some(key) = self.net.routes.remove(&id) else { continue };
@@ -250,6 +329,9 @@ impl Forum {
         self.net_drain(link, now);
         // 5. digests
         for t in self.net.subscribed.clone() {
+            if t == IDX_TOPIC {
+                continue;
+            }
             let b = self.net.bucket(&t);
             if self.net.budget.try_digest(b, now, rand()) {
                 let days = sync::digest(self.on_topic(&t), now);
@@ -355,12 +437,15 @@ impl Forum {
         if !self.net.subscribed.contains(topic) {
             return; // the link's own test topic, or one we do not follow
         }
+        let idx = topic == IDX_TOPIC;
         match Wire::decode(payload) {
             Err(_) => self.net.bad.malformed += 1,
+            Ok(Wire::SnapshotRef(r)) if idx => self.net_ref(r, now),
+            Ok(_) if idx => self.net.bad.wrong_topic += 1,
+            Ok(Wire::SnapshotRef(_)) => self.net.bad.wrong_topic += 1,
             Ok(Wire::Event(b)) => self.net_event(topic, &b, store, now),
             Ok(Wire::Digest { days, .. }) => self.net_digest(link, topic, &days, now),
             Ok(Wire::Have { day, ids, .. }) => self.net_have(topic, day, &ids, now),
-            Ok(Wire::SnapshotRef { .. }) => {} // Storage snapshots: M4
         }
     }
 
@@ -387,9 +472,16 @@ impl Forum {
         if self.net.budget.admit(&ev.pubkey, &ev.u.board, now).is_err() {
             return; // counted by the budget, and never re-served
         }
+        self.net_add(ev, topic, store, now);
+    }
+
+    /// The one way an event enters the replica from the network: signature already checked by
+    /// `decode`, proof-of-work and caps checked by the replica. Some(true) is new, Some(false) held
+    /// already, None refused (counted in `bad`).
+    fn net_add(&mut self, ev: event::Event, topic: &str, store: bool, now: u64) -> Option<bool> {
         let (hlc, bytes) = (ev.u.hlc, ev.bytes.clone());
         match self.replica.insert(ev.clone(), now) {
-            Ok(Outcome::Duplicate) => {}
+            Ok(Outcome::Duplicate) => Some(false),
             Ok(_) => {
                 self.touch_event(&ev);
                 let _ = self.log.append(&bytes);
@@ -398,10 +490,20 @@ impl Forum {
                 self.net.budget.note_event(b, now);
                 self.net.received_store += u64::from(store);
                 self.net.dirty = true;
+                Some(true)
             }
-            Err(Reject::Pow) => self.net.bad.pow += 1,
-            Err(Reject::Decode(_)) => self.net.bad.malformed += 1,
-            Err(Reject::Full) => self.net.bad.full += 1,
+            Err(Reject::Pow) => {
+                self.net.bad.pow += 1;
+                None
+            }
+            Err(Reject::Decode(_)) => {
+                self.net.bad.malformed += 1;
+                None
+            }
+            Err(Reject::Full) => {
+                self.net.bad.full += 1;
+                None
+            }
         }
     }
 
@@ -458,12 +560,236 @@ impl Forum {
         }
     }
 
+    // ---- Storage snapshots (D3, D8) ----
+
+    /// A pointer arrived on the index topic. Unsigned, so it is only a hint: bounded, deduped, and
+    /// trusted for nothing until its bytes pass `snapshot::open` and the replica.
+    fn net_ref(&mut self, r: SnapshotRef, now: u64) {
+        let today = sync::today(now);
+        if !self.net.budget.allow_ref_in(now) || r.day > today || r.day + 60 < today {
+            return;
+        }
+        let key = (r.day, r.board, r.cid.clone());
+        let refs = &mut self.net.snap.refs;
+        if refs.contains_key(&key) {
+            return;
+        }
+        // ponytail: a flood of fake refs for today can push older real ones out (rate 1 per 5 s). A fresh
+        // node then imports fewer days. Prefer refs of boards we know if that ever shows up.
+        if refs.len() >= MAX_REFS {
+            if refs.keys().next().is_some_and(|k| k.0 >= r.day) {
+                return;
+            }
+            refs.pop_first();
+        }
+        refs.insert(key, RefState { r, status: RefStatus::Heard, fails: 0, next: 0 });
+    }
+
+    /// The refs for `(board, day)` that are not known bad: (one is fetched or ours, one is not checked yet).
+    fn snap_heard(&self, board: &Id, day: u32) -> (bool, bool) {
+        let mut r = (false, false);
+        for (_, s) in self.net.snap.refs.range((day, *board, String::new())..).take_while(|(k, _)| k.0 == day && k.1 == *board) {
+            r.0 |= s.status == RefStatus::Done;
+            r.1 |= s.status == RefStatus::Heard;
+        }
+        r
+    }
+
+    fn snap_import_all(&self) -> bool {
+        self.net.snap.fresh || self.history_node()
+    }
+
+    /// One round of the snapshot layer: read finished transfers, find what to publish, start at most
+    /// one upload and one download. Nothing here waits for Storage.
+    fn net_snapshots(&mut self, link: &mut dyn Wirelink, now: u64) {
+        for (t, d) in link.blob_done() {
+            match d {
+                Done::Put(r) => self.snap_put_done(link, t, r, now),
+                Done::Get(r) => self.snap_get_done(t, r, now),
+            }
+        }
+        self.snap_scan(now);
+        // publish: the first day whose wait is over, if nobody announced it meanwhile
+        let due: Vec<(Id, u32)> = self.net.snap.due.iter().filter(|(_, d)| d.0 <= now).map(|(k, _)| *k).collect();
+        for (board, day) in due {
+            match self.snap_heard(&board, day) {
+                (true, _) => {
+                    self.net.snap.due.remove(&(board, day)); // announced and checked: we stay quiet
+                    continue;
+                }
+                (false, true) => continue, // heard, not checked yet: the download below checks it first
+                (false, false) => {}
+            }
+            if self.net.snap.put.is_some() || !self.net.budget.try_snapshot(&board, day, now) {
+                break;
+            }
+            match snapshot::build(self.replica.iter(), board, day) {
+                None => {
+                    self.net.snap.due.remove(&(board, day));
+                }
+                Some(b) => {
+                    let r = b.reference(board, day, String::new());
+                    let t = link.blob_put(b.bytes);
+                    self.net.snap.put = Some((t, r));
+                    self.net.snap.due.insert((board, day), (u64::MAX, self.net.snap.due.get(&(board, day)).map_or(0, |d| d.1)));
+                }
+            }
+        }
+        // download: everything for a fresh node or a history node; otherwise only the refs of days we
+        // were about to publish, to check that a holder really has them before we stay quiet.
+        if self.net.snap.get.is_none() {
+            let all = self.snap_import_all();
+            let pick = self.net.snap.refs.iter().rev().find(|(k, s)| {
+                s.status == RefStatus::Heard
+                    && s.next <= now
+                    && (all || self.net.snap.due.get(&(k.1, k.0)).is_some_and(|d| d.0 <= now))
+            });
+            if let Some((k, s)) = pick {
+                let (k, sha) = (k.clone(), s.r.sha256);
+                let t = link.blob_get(&k.2, sha);
+                self.net.snap.get = Some((t, k));
+            }
+        }
+    }
+
+    /// Days with events that this node holds and nobody has announced: queue them with a random wait.
+    fn snap_scan(&mut self, now: u64) {
+        if now < self.net.snap.scan_at {
+            return;
+        }
+        self.net.snap.scan_at = now + SNAP_SCAN_MS;
+        let today = sync::today(now);
+        let mut held: BTreeSet<(Id, u32)> = BTreeSet::new();
+        for e in self.replica.iter() {
+            let d = sync::day(e);
+            if d + 1 < today || d > today || matches!(e.u.body, Body::BoardCreate { .. } | Body::Link { .. }) {
+                continue;
+            }
+            held.insert((e.u.board, d));
+        }
+        for (board, day) in held {
+            if self.net.snap.due.contains_key(&(board, day)) {
+                continue;
+            }
+            if self.snap_heard(&board, day).0 {
+                continue;
+            }
+            // A ref we heard but never checked is verified when the wait is over, before we stay quiet.
+            let wait = self.net.snap.delay.unwrap_or_else(|| budget::snapshot_wait(rand()));
+            self.net.snap.due.insert((board, day), (now + wait, 0));
+        }
+        while self.net.snap.due.len() > 2000 {
+            self.net.snap.due.pop_last();
+        }
+    }
+
+    fn snap_put_done(&mut self, link: &mut dyn Wirelink, t: u64, r: Result<String, String>, now: u64) {
+        if self.net.snap.put.as_ref().map(|p| p.0) != Some(t) {
+            return;
+        }
+        let (_, mut rf) = self.net.snap.put.take().expect("checked");
+        let key = (rf.board, rf.day);
+        match r {
+            Ok(cid) => {
+                rf.cid = cid.clone();
+                self.net.snap.due.remove(&key);
+                self.net.budget.note_snapshot(&rf.board, rf.day, now);
+                self.net_publish(link, IDX_TOPIC, &Wire::SnapshotRef(rf.clone()));
+                self.net.snap.refs.insert((rf.day, rf.board, cid), RefState { r: rf, status: RefStatus::Done, fails: 0, next: 0 });
+                self.net.snap.err = None;
+            }
+            Err(e) => {
+                let fails = self.net.snap.due.get(&key).map_or(0, |d| d.1);
+                self.net.snap.due.insert(key, (now + backoff(fails), fails + 1));
+                self.net.snap.err = Some(e);
+            }
+        }
+    }
+
+    fn snap_get_done(&mut self, t: u64, r: Result<Vec<u8>, String>, now: u64) {
+        if self.net.snap.get.as_ref().map(|g| g.0) != Some(t) {
+            return;
+        }
+        let (_, key) = self.net.snap.get.take().expect("checked");
+        let Some(rf) = self.net.snap.refs.get(&key).map(|s| s.r.clone()) else { return };
+        let all = self.snap_import_all();
+        let outcome = r.and_then(|bytes| snapshot::open(&bytes, &rf).map_err(|e| format!("bad snapshot: {e:?}")));
+        let status = match outcome {
+            Ok(list) => {
+                let (mut lies, mut added) = (0u64, 0u64);
+                for b in list {
+                    match event::decode(&b) {
+                        Ok(ev) if snapshot::belongs(&ev, &rf) => {
+                            let topic = sync::topic_for(&ev);
+                            let (p0, m0) = (self.net.bad.pow, self.net.bad.malformed);
+                            match self.net_add(ev, &topic, false, now) {
+                                Some(new) => added += u64::from(new),
+                                None => lies += u64::from(self.net.bad.pow + self.net.bad.malformed > p0 + m0),
+                            }
+                        }
+                        _ => lies += 1,
+                    }
+                }
+                self.net_scan_boards();
+                self.net.snap.imported_events += added;
+                self.net.snap.rejected += lies;
+                if lies > 0 {
+                    self.net.snap.err = Some(format!("{lies} events of a snapshot were refused"));
+                    RefStatus::Bad
+                } else {
+                    self.net.snap.imported_refs += 1;
+                    self.net.snap.err = None;
+                    RefStatus::Done
+                }
+            }
+            Err(e) => {
+                self.net.snap.err = Some(e.clone());
+                // A holder that sent wrong bytes is not retried. One that is just offline is.
+                let wrong = e.contains("mismatch") || e.contains("bad snapshot");
+                let s = self.net.snap.refs.get_mut(&key).expect("checked");
+                s.fails += 1;
+                s.next = now + backoff(s.fails);
+                if wrong || s.fails >= if all { GIVE_UP_IMPORT } else { GIVE_UP_CHECK } {
+                    RefStatus::Bad
+                } else {
+                    RefStatus::Heard
+                }
+            }
+        };
+        if let Some(s) = self.net.snap.refs.get_mut(&key) {
+            s.status = status;
+        }
+        self.net.dirty = true;
+    }
+
+    /// `idle`, `waiting` (a snapshot is queued to publish), `uploading`, `downloading`, `fetching`
+    /// (refs known, waiting for a holder or a retry), `imported`, or `failed` (the last try failed).
+    fn snap_state(&self) -> &'static str {
+        let sn = &self.net.snap;
+        if sn.get.is_some() {
+            "downloading"
+        } else if sn.put.is_some() {
+            "uploading"
+        } else if sn.err.is_some() {
+            "failed"
+        } else if sn.refs.values().any(|s| s.status == RefStatus::Heard) && self.snap_import_all() {
+            "fetching"
+        } else if sn.imported_refs > 0 {
+            "imported"
+        } else if !sn.due.is_empty() {
+            "waiting"
+        } else {
+            "idle"
+        }
+    }
+
     /// A fingerprint of what the Network page shows, minus the clock (`last_seen`).
     pub(crate) fn net_sig(&self, link: &str) -> u64 {
         use std::hash::{Hash, Hasher};
         let n = &self.net;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (link, format!("{:?}", n.budget.counters), n.subscribed.len(), n.boards.len(), n.received_store).hash(&mut h);
+        (self.snap_state(), n.snap.imported_refs, n.snap.imported_events, n.snap.refs.len(), &n.snap.err).hash(&mut h);
         (n.bad.sig, n.bad.pow, n.bad.malformed, n.bad.wrong_topic, n.bad.full, &n.store_err, &n.send_err).hash(&mut h);
         h.finish()
     }
@@ -488,6 +814,13 @@ impl Forum {
                 "bad_sig": self.net.bad.sig, "bad_pow": self.net.bad.pow, "malformed": self.net.bad.malformed,
                 "wrong_topic": self.net.bad.wrong_topic, "full": self.net.bad.full,
             },
+        });
+        let sn = &self.net.snap;
+        v["snapshot_state"] = json!(self.snap_state());
+        v["snapshot_error"] = json!(sn.err);
+        v["snapshots"] = json!({
+            "history_node": self.history_node(), "refs": sn.refs.len(), "published": c.snapshots,
+            "imported_refs": sn.imported_refs, "imported_events": sn.imported_events, "rejected": sn.rejected,
         });
         v["store_error"] = json!(self.net.store_err);
         v["net_error"] = json!(self.net.send_err);
@@ -517,6 +850,11 @@ mod tests {
         log: Vec<(String, Vec<u8>)>,
         next: u64,
         sent: Vec<(usize, String, Wire)>,
+        /// Storage: blobs by CID, while a holder is online. `holders_up` false means nobody can serve.
+        blobs: HashMap<String, Vec<u8>>,
+        no_holders: bool,
+        gets: u64,
+        done: Vec<Vec<(u64, Done)>>,
     }
 
     struct Fake(usize, Arc<Mutex<Bus>>);
@@ -528,6 +866,7 @@ mod tests {
         b.subs.push(HashSet::new());
         b.up.push(true);
         b.deaf.push(false);
+        b.done.push(vec![]);
         Fake(b.inbox.len() - 1, bus.clone())
     }
 
@@ -573,6 +912,31 @@ mod tests {
         }
         fn info(&mut self) -> Value {
             json!({ "link": "Ready" })
+        }
+        fn blob_put(&mut self, bytes: Vec<u8>) -> u64 {
+            let mut b = self.1.lock().unwrap();
+            b.next += 1;
+            let t = b.next;
+            let cid = format!("zB{}", sync::hex(&cairn_logic::event::sha256(&bytes)[..16]));
+            b.blobs.insert(cid.clone(), bytes);
+            b.done[self.0].push((t, Done::Put(Ok(cid))));
+            t
+        }
+        fn blob_get(&mut self, cid: &str, sha: [u8; 32]) -> u64 {
+            let mut b = self.1.lock().unwrap();
+            b.next += 1;
+            let t = b.next;
+            b.gets += 1;
+            let r = match b.blobs.get(cid) {
+                Some(x) if !b.no_holders && cairn_logic::event::sha256(x) == sha => Ok(x.clone()),
+                Some(_) if !b.no_holders => Err("download: sha256 mismatch".to_string()),
+                _ => Err("Failed to start download".to_string()),
+            };
+            b.done[self.0].push((t, Done::Get(r)));
+            t
+        }
+        fn blob_done(&mut self) -> Vec<(u64, Done)> {
+            std::mem::take(&mut self.1.lock().unwrap().done[self.0])
         }
     }
 
@@ -730,6 +1094,7 @@ mod tests {
     fn digest_sync_repairs_events_that_gossip_lost() {
         let bus = Arc::new(Mutex::new(Bus::default()));
         let (mut a, mut b) = (node(&bus, "dg-a"), node(&bus, "dg-b"));
+        snap_cfg(&b, |s| s.fresh = false); // B has history; a fresh node would recover through the snapshot instead
         let mut t = start_time();
         let (acct, board) = account_board(&mut a);
         run(&mut [&mut a, &mut b], &mut t, 6);
@@ -876,5 +1241,142 @@ mod tests {
         assert_eq!(s["last_seen"].as_u64().unwrap(), t2);
         assert_eq!(s["store_error"], Value::Null);
         assert_eq!(s["counters"]["received_store"], 0);
+    }
+
+    // ---- Storage snapshots ----
+
+    fn snap_cfg(n: &Node, f: impl FnOnce(&mut Snap)) {
+        f(&mut forum::lock(&n.c.f).as_mut().unwrap().net.snap);
+    }
+
+    fn refs_sent(bus: &Arc<Mutex<Bus>>) -> Vec<usize> {
+        bus.lock().unwrap().sent.iter().filter(|(_, t, w)| t == IDX_TOPIC && matches!(w, Wire::SnapshotRef(_))).map(|s| s.0).collect()
+    }
+
+    fn first_board(n: &mut Node) -> String {
+        j(n.c.boards_list())["boards"][0]["id"].as_str().unwrap().to_string()
+    }
+
+    /// Node 0: a board and a thread, and it publishes a snapshot at once.
+    fn publisher(bus: &Arc<Mutex<Bus>>, t: &mut u64) -> Node {
+        let mut a = node(bus, "snap-a");
+        snap_cfg(&a, |s| s.delay = Some(0));
+        let (acct, board) = account_board(&mut a);
+        j(a.c.thread_create(acct, board, "Hello".into(), "first post".into(), who("uid", "", false), String::new()));
+        settle(&mut a.c);
+        run(&mut [&mut a], t, 3);
+        a
+    }
+
+    #[test]
+    fn a_snapshot_is_published_once_and_a_node_with_no_history_recovers_from_it_alone() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let mut t = start_time();
+        let mut a = publisher(&bus, &mut t);
+        let mut c = node(&bus, "snap-c"); // follows live and holds the same events; waits an hour, so it stays quiet
+        snap_cfg(&c, |s| {
+            s.delay = Some(3_600_000);
+            s.fresh = false;
+        });
+        let mut b = node(&bus, "snap-b"); // fresh, and sees the index topic only: no Delivery history
+        snap_cfg(&b, |s| s.only_idx = true);
+        run(&mut [&mut a, &mut b, &mut c], &mut t, 12);
+        assert_eq!(refs_sent(&bus), [0], "one announcement, by A");
+        assert_eq!(b.status()["snapshot_state"], "imported", "{}", b.status());
+        let board = first_board(&mut b);
+        assert_eq!(b.threads(&board), 1, "B has the thread, from the snapshot only");
+        let s = b.status()["snapshots"].clone();
+        assert!(s["imported_events"].as_u64().unwrap() >= 2 && s["imported_refs"] == 1 && s["rejected"] == 0, "{s}");
+        assert_eq!(b.status()["counters"]["received"], 0, "nothing came over Delivery");
+        assert_eq!(c.status()["snapshots"]["imported_refs"], 0, "C had the events and never downloaded");
+        assert_eq!(a.status()["snapshots"]["published"], 1);
+        run(&mut [&mut a, &mut b, &mut c], &mut t, 120);
+        assert_eq!(refs_sent(&bus), [0], "no second announcement for the same day");
+        assert_eq!(b.status()["snapshot_state"], "imported");
+    }
+
+    #[test]
+    fn a_tampered_blob_imports_nothing_and_is_not_retried() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let mut t = start_time();
+        let mut a = publisher(&bus, &mut t);
+        for v in bus.lock().unwrap().blobs.values_mut() {
+            *v.last_mut().unwrap() ^= 1;
+        }
+        let mut b = node(&bus, "snap-b");
+        snap_cfg(&b, |s| s.only_idx = true);
+        // B joined after the announcement: the Store query on the index topic brings it.
+        run(&mut [&mut a, &mut b], &mut t, 20);
+        let st = b.status();
+        assert_eq!(st["snapshot_state"], "failed", "{st}");
+        assert!(st["snapshot_error"].as_str().unwrap().contains("mismatch"), "{st}");
+        assert_eq!(st["boards"], 0);
+        assert_eq!(st["snapshots"]["imported_events"], 0);
+        let gets = bus.lock().unwrap().gets;
+        run(&mut [&mut a, &mut b], &mut t, 700);
+        assert_eq!(bus.lock().unwrap().gets, gets, "a ref with wrong bytes is not fetched again");
+    }
+
+    #[test]
+    fn a_missing_holder_is_retried_with_backoff_until_one_is_online() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let mut t = start_time();
+        let mut a = publisher(&bus, &mut t);
+        bus.lock().unwrap().no_holders = true;
+        let mut b = node(&bus, "snap-b");
+        snap_cfg(&b, |s| s.only_idx = true);
+        run(&mut [&mut a, &mut b], &mut t, 100);
+        let st = b.status();
+        assert_eq!(st["snapshot_state"], "failed", "{st}");
+        assert_eq!(st["snapshots"]["imported_refs"], 0);
+        bus.lock().unwrap().no_holders = false;
+        run(&mut [&mut a, &mut b], &mut t, 300);
+        assert_eq!(b.status()["snapshot_state"], "imported", "{}", b.status());
+        let board = first_board(&mut b);
+        assert_eq!(b.threads(&board), 1);
+    }
+
+    #[test]
+    fn a_history_node_fetches_every_snapshot_and_announces_nothing_extra() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let mut t = start_time();
+        let mut a = publisher(&bus, &mut t);
+        let mut h = node(&bus, "snap-h"); // it has history; the pref makes it a holder
+        snap_cfg(&h, |s| s.fresh = false);
+        j(h.c.prefs_set(json!({ "history_node": true }).to_string()));
+        assert_eq!(j(h.c.prefs_get())["prefs"]["history_node"], true);
+        run(&mut [&mut a, &mut h], &mut t, 400);
+        let st = h.status();
+        assert_eq!(st["snapshots"]["imported_refs"], 1, "{st}");
+        assert_eq!(st["snapshots"]["history_node"], true);
+        assert_eq!(refs_sent(&bus), [0], "the history node announced nothing");
+        assert_eq!(st["snapshots"]["published"], 0);
+    }
+
+    #[test]
+    fn a_bogus_ref_does_not_silence_a_node_that_holds_the_day() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let mut t = start_time();
+        let mut c = node(&bus, "snap-c");
+        snap_cfg(&c, |s| {
+            s.delay = Some(5_000);
+            s.fresh = false;
+        });
+        run(&mut [&mut c], &mut t, 1); // C subscribes to the index topic
+        let (acct, board) = account_board(&mut c);
+        j(c.c.thread_create(acct, board.clone(), "Hello".into(), "post".into(), who("uid", "", false), String::new()));
+        settle(&mut c.c);
+        let mut x = node(&bus, "snap-x"); // the attacker: a pointer to nothing, for today, for the real board
+        let board_id = sync::topic_board(&format!("/cairn/1/{board}/proto")).unwrap();
+        let bogus = SnapshotRef { board: board_id, day: sync::today(t), cid: "zBogus".into(), sha256: [7; 32], count: 3, bytes: 900 };
+        x.link.subscribe(IDX_TOPIC).unwrap();
+        x.link.send(IDX_TOPIC, &Wire::SnapshotRef(bogus).encode().unwrap()).unwrap();
+        run(&mut [&mut c], &mut t, 2);
+        assert_eq!(c.status()["snapshots"]["refs"], 1, "the bogus ref was heard");
+        assert_eq!(c.status()["snapshots"]["published"], 0, "and it keeps C quiet at first");
+        run(&mut [&mut c], &mut t, 300);
+        // C checked the pointer, found no holder three times, then published the real one itself.
+        assert_eq!(c.status()["snapshots"]["published"], 1, "{}", c.status());
+        assert_eq!(refs_sent(&bus).iter().filter(|n| **n == 1).count(), 1);
     }
 }

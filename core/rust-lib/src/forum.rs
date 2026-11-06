@@ -132,11 +132,13 @@ struct Prefs {
     /// Board id -> the last `who.mode` used there.
     last_modes: BTreeMap<String, String>,
     rail_collapsed: bool,
+    /// Volunteer history node (D8): download and keep every announced snapshot. Off by default.
+    history_node: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { theme: "system".into(), reduce_motion: false, last_modes: BTreeMap::new(), rail_collapsed: false }
+        Prefs { theme: "system".into(), reduce_motion: false, last_modes: BTreeMap::new(), rail_collapsed: false, history_node: false }
     }
 }
 
@@ -144,7 +146,7 @@ const MAX_LAST_MODES: usize = 64;
 
 impl Prefs {
     fn json(&self) -> Value {
-        json!({ "theme": self.theme, "reduce_motion": self.reduce_motion, "last_modes": self.last_modes, "rail_collapsed": self.rail_collapsed })
+        json!({ "theme": self.theme, "reduce_motion": self.reduce_motion, "last_modes": self.last_modes, "rail_collapsed": self.rail_collapsed, "history_node": self.history_node })
     }
 
     /// Merges a patch: only the keys present change, unknown keys are ignored, a wrong type or value is
@@ -158,7 +160,7 @@ impl Prefs {
                 _ => return invalid("theme is dark, light or system"),
             }
         }
-        for (k, dst) in [("reduce_motion", &mut p.reduce_motion), ("rail_collapsed", &mut p.rail_collapsed)] {
+        for (k, dst) in [("reduce_motion", &mut p.reduce_motion), ("rail_collapsed", &mut p.rail_collapsed), ("history_node", &mut p.history_node)] {
             if let Some(b) = o.get(k) {
                 *dst = b.as_bool().map_or_else(|| invalid(format!("{k} is true or false")), Ok)?;
             }
@@ -349,6 +351,7 @@ impl Forum {
         replica.iter().for_each(|e| hlc.observe(e.u.hlc));
         let mut f = Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, prefs: std::fs::read(dir.join("prefs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v| Prefs::default().patched(&v).ok()).unwrap_or_default(), hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![], rev: Rev::default() };
         (f.rev.rlen, f.rev.ob, f.rev.dr) = (f.replica.len(), f.ob_sig(), f.draft_sig());
+        f.net.set_fresh(f.replica.is_empty());
         Ok(f)
     }
 
@@ -738,6 +741,10 @@ impl Forum {
             })
             .collect();
         Ok(json!({ "mutes": rows }))
+    }
+
+    pub(crate) fn history_node(&self) -> bool {
+        self.prefs.history_node
     }
 
     pub fn prefs_get(&mut self) -> R {
@@ -1430,7 +1437,7 @@ pub(crate) mod tests {
         {
             let mut c = open(&d);
             let p = j(c.prefs_get())["prefs"].clone();
-            assert_eq!(p, json!({ "theme": "system", "reduce_motion": false, "last_modes": {}, "rail_collapsed": false }));
+            assert_eq!(p, json!({ "theme": "system", "reduce_motion": false, "last_modes": {}, "rail_collapsed": false, "history_node": false }));
             let (r, _) = changes(&mut c, "");
             let patch = json!({ "theme": "dark", "reduce_motion": true, "last_modes": { b.clone(): "anonymous" }, "bogus": 1 }).to_string();
             let p = j(c.prefs_set(patch))["prefs"].clone();

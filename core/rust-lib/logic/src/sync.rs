@@ -15,6 +15,8 @@ use crate::wire::MAX_DAYS;
 use std::collections::{BTreeMap, HashSet};
 
 pub const DIR_TOPIC: &str = "/cairn/1/dir/proto";
+/// Index topic: carries `SnapshotRef` only (Storage snapshot pointers). No event travels on it.
+pub const IDX_TOPIC: &str = "/cairn/1/idx/proto";
 const DAY_MS: u64 = 86_400_000;
 
 #[must_use]
