@@ -37,6 +37,16 @@ function authorMode(a) {
     if (a.kind === "alias") return a.key ? "aliasUid" : "alias"
     return "uid"
 }
+// Why a post or thread row collapses to one muted line ("" when it shows in full). Retracted has no [Show]: nothing to reveal.
+function hiddenReason(p) {
+    if (!p) return ""
+    return p.retracted ? "Retracted by the author" : p.mod_hidden ? "Hidden by a moderator" : p.muted ? "You muted this author" : ""
+}
+function canReveal(p) { return !!p && !p.retracted }
+// Chip info for a post/thread state: in flight or failed. Sent and null show no chip (Outbox keeps the Sent entry).
+function pendingInfo(st) { return st === "sent" ? null : outboxState(st) }
+function inFlight(st) { return st === "mining" || st === "queued" || st === "sending" }
+
 // What to say for the "Post as" choice of the composer. who = {mode, name, show_uid}.
 function whoLabel(who) {
     if (who.mode === "anonymous") return "Anonymous"

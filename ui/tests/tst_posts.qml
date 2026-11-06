@@ -1,0 +1,139 @@
+// IdentityBadge, ThreadRow, PostCard, ReplyRow: collapsed variants, actions, depth cap, accessible names. Run with scripts/qmltest.sh.
+import QtQuick
+import QtTest
+import "../src/components"
+
+TestCase {
+    name: "posts"
+    width: 600; height: 400
+    visible: true
+    when: windowShown
+
+    Component { id: badgeC; IdentityBadge {} }
+    Component { id: threadC; ThreadRow { width: 560 } }
+    Component { id: postC; PostCard { width: 560 } }
+    Component { id: replyC; ReplyRow { width: 560 } }
+
+    readonly property var uid: ({ kind: "uid", key: "3fa2c1d4e5f6aa", fingerprint: "3fa2c1d4e5f6", label: "uid 3fa2c1d4e5f6" })
+    readonly property var aliasUid: ({ kind: "alias", name: "Mira", key: "3fa2c1d4e5f6aa", fingerprint: "3fa2c1d4e5f6", label: "Mira (3fa2c1d4e5f6)" })
+    readonly property var anon: ({ kind: "anonymous", label: "Anonymous" })
+    function post(author, extra) {
+        return Object.assign({ id: "p", author: author, ms: Date.now() - 7200000, text: "hello", edited: false, retracted: false,
+                               mod_hidden: false, muted: false, state: null, mine: false }, extra || {})
+    }
+    function thread(extra) {
+        return Object.assign({ id: "t", title: "Keys", author: uid, preview: "p", replies: 2, created_ms: Date.now() - 7200000,
+                               last_ms: Date.now() - 300000, retracted: false, muted: false, mod_hidden: false, state: null, mine: false }, extra || {})
+    }
+    function buttons(item) {
+        var out = []
+        ;(function walk(o) {
+            for (var i = 0; i < o.children.length; i++) {
+                var c = o.children[i]
+                if (c.visible && c.Accessible.role === Accessible.Button) out.push(c.text)
+                walk(c)
+            }
+        })(item)
+        return out
+    }
+
+    function test_badge_modes_and_fingerprint() {
+        var b = createTemporaryObject(badgeC, this, { author: uid })
+        compare(b.mode, "uid"); compare(b.who, "uid"); compare(b.mark, "3fa2…")
+        compare(b.Accessible.name, "uid 3fa2c1d4e5f6")
+        b.author = aliasUid
+        compare(b.mode, "aliasUid"); compare(b.who, "Mira"); compare(b.mark, "(3fa2…)")
+        b.author = { kind: "alias", name: "Mira", key: null, label: "Mira" }
+        compare(b.mode, "alias"); compare(b.mark, "")
+        b.author = anon
+        compare(b.mode, "anonymous"); compare(b.who, "Anonymous"); compare(b.mark, "")
+        compare(b.Accessible.name, "Anonymous")
+        b.author = null
+        compare(b.who, "Anonymous")
+    }
+
+    function test_thread_row_collapsed_variants() {
+        var r = createTemporaryObject(threadC, this, { thread: thread() })
+        verify(!r.collapsed)
+        verify(r.Accessible.name.indexOf("Keys, by uid 3fa2c1d4e5f6, 2 replies") === 0)
+        r.thread = thread({ muted: true })
+        verify(r.collapsed); compare(r.Accessible.name, "You muted this author")
+        r.thread = thread({ mod_hidden: true })
+        compare(r.Accessible.name, "Hidden by a moderator")
+        verify(buttons(r).indexOf("Show") >= 0)
+        r.revealed = true
+        verify(!r.collapsed)
+        r.revealed = false
+        r.thread = thread({ retracted: true })
+        compare(r.Accessible.name, "Retracted by the author")
+        compare(buttons(r).indexOf("Show"), -1)       // nothing to reveal
+    }
+    function test_thread_row_pending_and_open() {
+        var r = createTemporaryObject(threadC, this, { thread: thread({ state: "sending", mine: true, replies: 0 }) })
+        compare(r.pending.label, "Sending")
+        verify(r.Accessible.name.indexOf("no replies, Sending") > 0)
+        r.thread = thread({ state: "sent" })
+        compare(r.pending, null)
+        var n = 0
+        r.opened.connect(function () { n++ })
+        r.forceActiveFocus()
+        keyClick(Qt.Key_Return)
+        compare(n, 1)
+        r.thread = thread({ muted: true })
+        mouseClick(r, 5, 5)                            // collapsed rows do not open
+        compare(n, 1)
+    }
+
+    function test_post_card_collapsed_variants() {
+        var c = createTemporaryObject(postC, this, { post: post(uid) })
+        verify(!c.collapsed)
+        compare(c.Accessible.name.indexOf("Post by uid 3fa2c1d4e5f6, 2 h ago"), 0)
+        c.post = post(uid, { retracted: true }); compare(c.Accessible.name, "Retracted by the author")
+        c.post = post(uid, { mod_hidden: true }); compare(c.Accessible.name, "Hidden by a moderator")
+        c.post = post(uid, { muted: true }); compare(c.Accessible.name, "You muted this author")
+        verify(c.collapsed)
+        compare(buttons(c), ["Show"])
+        c.revealed = true
+        verify(!c.collapsed)
+    }
+    function test_post_card_actions_follow_ownership() {
+        var c = createTemporaryObject(postC, this, { post: post(uid) })
+        compare(buttons(c), ["Reply", "Mute"])
+        c.post = post(aliasUid, { mine: true })
+        compare(buttons(c), ["Reply", "Edit", "Retract"])
+        c.post = post(anon, { mine: true })            // an anonymous key is gone: no Edit, no Retract
+        compare(buttons(c), ["Reply"])
+        compare(c.Accessible.name.indexOf(", yours") > 0, true)
+    }
+    function test_post_card_pending_edited_and_reply_key() {
+        var c = createTemporaryObject(postC, this, { post: post(aliasUid, { mine: true, state: "mining", edited: true }) })
+        compare(c.pending.label, "Preparing")
+        verify(c.when.indexOf("edited") > 0)
+        verify(c.Accessible.name.indexOf("Preparing") > 0)
+        var n = 0
+        c.reply.connect(function () { n++ })
+        c.forceActiveFocus()
+        keyClick(Qt.Key_R)
+        compare(n, 1)
+    }
+
+    function test_reply_row_depth_cap() {
+        var r = createTemporaryObject(replyC, this, { reply: { post: post(uid), parent: "x", parent_missing: false, depth: 0 } })
+        compare(r.level, 0); compare(r.card.x, 0); compare(r.contextLine, "")
+        r.reply = { post: post(uid), parent: "x", parent_missing: false, depth: 2 }
+        compare(r.level, 2); compare(r.card.x, 48); verify(!r.deep)
+        r.reply = { post: post(uid), parent: "x", parent_missing: false, depth: 3 }
+        compare(r.level, 3); compare(r.card.x, 72); verify(!r.deep)
+        r.parentAuthor = aliasUid
+        r.parentText = "Keys rotate per board when you pick that mode"
+        r.reply = { post: post(uid), parent: "x", parent_missing: false, depth: 7 }
+        compare(r.level, 3); compare(r.card.x, 72); verify(r.deep)
+        compare(r.contextLine, "replying to Mira (3fa2c1d4e5f6): Keys rotate per board when you pick that mode")
+        compare(r.card.contextLine, r.contextLine)
+        compare(r.card.width, 560 - 72)
+    }
+    function test_reply_row_parent_missing() {
+        var r = createTemporaryObject(replyC, this, { reply: { post: post(uid), parent: "x", parent_missing: true, depth: 0 } })
+        compare(r.contextLine, "Reply to a post not yet received")
+    }
+}
