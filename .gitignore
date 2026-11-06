@@ -38,4 +38,5 @@ docs/superpowers/
 # Build output and OS files
 target/
 result
+result-*
 .DS_Store
