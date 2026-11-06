@@ -27,7 +27,7 @@ Check: `scripts/two-node.sh`. Result: PASS.
 
 # M0-e: late joiner catches up through Store
 
-Date: 2026-11-06. Check: `scripts/late-joiner.sh`. Result: PASS (two runs). Unit tests: `cd core/rust-lib/logic && cargo test` (16 pass).
+Date: 2026-11-06. Check: `scripts/late-joiner.sh`. Result: PASS (two runs). Unit tests: `cd core/rust-lib/logic && cargo test` (CI prints the current count).
 
 ## What the check does
 1. A sends 3 messages on a topic of its own (`/cairn/1/late-<id>/proto`). Nobody subscribes to it, so Delivery's backfill and live path cannot deliver it. Only the Store can.

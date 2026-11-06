@@ -8,8 +8,41 @@ jobs:
         working-directory: core/rust-lib/logic
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.89.0 # same version as nix.rust.toolchain in core/metadata.json
       - run: cargo test
+  # The Logos glue crate. It needs the Rust SDK source that the module builder stages (docs/pins.md).
+  core:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.nix.logos.co/public
+            extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU=
+      - uses: dtolnay/rust-toolchain@1.89.0
+      - run: nix build github:logos-co/logos-module-builder/0.3.3#rust-sdk-src --out-link core/logos-rust-sdk-src
+      - run: cargo test
+        working-directory: core/rust-lib
+  # QML tests, offscreen. Qt comes from the nixpkgs that the module builder pins.
+  qml:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: cachix/install-nix-action@v31
+        with:
+          extra_nix_config: |
+            extra-substituters = https://cache.nix.logos.co/public
+            extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU=
+      # Regular expressions can trap under Basecamp's hardened runtime. Keep them out of the code.
+      - run: "! grep -rnE 'RegExp|QRegularExpression|\\.test\\(|\\.exec\\(|\\.match\\(|replace\\(/|split\\(/' ui/src ui/tests core/rust-lib/src"
+      - name: Run scripts/qmltest.sh
+        run: |
+          QT=$(nix build --no-link --print-out-paths --inputs-from github:logos-co/logos-module-builder/0.3.3 nixpkgs#qt6.qtdeclarative nixpkgs#qt6.qtbase)
+          export QTD=$(echo "$QT" | grep qtdeclarative) QTB=$(echo "$QT" | grep qtbase)
+          scripts/qmltest.sh
   # Builds both portable .lgx packages and checks that metadata.json survives packaging.
   build:
     runs-on: ubuntu-latest

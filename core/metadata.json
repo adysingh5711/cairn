@@ -7,11 +7,12 @@
   "category": "social",
   "description": "Core of Cairn, a private forum for Logos",
   "main": "cairn_core_plugin",
-  "dependencies": ["delivery_module"],
+  "dependencies": [{ "name": "delivery_module", "version": "=0.3.3" }],
   "codegen": {
     "rust": { "crate": "rust-lib", "trait": "CairnCoreModule" }
   },
   "nix": {
+    "rust": { "toolchain": "1.89.0" },
     "packages": { "build": [], "runtime": [] },
     "external_libraries": [],
     "cmake": { "find_packages": [], "extra_sources": [], "extra_include_dirs": [], "extra_link_libraries": [] }
