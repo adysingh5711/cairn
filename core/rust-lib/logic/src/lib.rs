@@ -3,6 +3,7 @@
 //! (`pukaar_core/rust-lib/src/lib.rs` Link, `advance`, and `sync::lost_node`).
 
 pub mod backup;
+pub mod budget;
 pub mod event;
 pub mod hlc;
 pub mod keys;
