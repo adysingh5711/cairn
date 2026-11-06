@@ -50,6 +50,7 @@ Royal minimalism with royal abstract shapes and patterns. Quiet, generous space,
 - The catalog install chain: no known issue. Proceed.
 - IP-level privacy: proceed unless LP-0026 requires it. Document the limit in the README.
 - Network is `logos.dev`. See `docs/decisions.md` D2.
+- Any open decision: an Opus advisor gives options. The user picks. Record the choice in `docs/decisions.md`.
 
 ## Tell the user before acting
 
