@@ -639,11 +639,18 @@ impl Forum {
         // were about to publish, to check that a holder really has them before we stay quiet.
         if self.net.snap.get.is_none() {
             let all = self.snap_import_all();
-            let pick = self.net.snap.refs.iter().rev().find(|(k, s)| {
-                s.status == RefStatus::Heard
-                    && s.next <= now
-                    && (all || self.net.snap.due.get(&(k.1, k.0)).is_some_and(|d| d.0 <= now))
-            });
+            // Fewest failures first, then the newest day: a ref nobody holds cannot starve the others.
+            let pick = self
+                .net
+                .snap
+                .refs
+                .iter()
+                .filter(|(k, s)| {
+                    s.status == RefStatus::Heard
+                        && s.next <= now
+                        && (all || self.net.snap.due.get(&(k.1, k.0)).is_some_and(|d| d.0 <= now))
+                })
+                .min_by_key(|(k, s)| (s.fails, std::cmp::Reverse(k.0)));
             if let Some((k, s)) = pick {
                 let (k, sha) = (k.clone(), s.r.sha256);
                 let t = link.blob_get(&k.2, sha);
