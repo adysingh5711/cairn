@@ -36,9 +36,9 @@ const CALL: Duration = Duration::from_secs(10);
 const START: Duration = Duration::from_secs(120);
 /// From the call to the `...Done` event, for an upload.
 const TRANSFER: Duration = Duration::from_secs(60);
-/// The same for a download. Seen on logos.dev: 16 to 78 s. A download cancelled at 60 s left a node with
-/// the manifest only (it then announces a blob it cannot serve), so the limit sits well above that.
-const DOWNLOAD: Duration = Duration::from_secs(120);
+/// The same for a download. Seen on logos.dev: 16 to 78 s, and stalls. A longer limit (120 s) did not help
+/// in the last test: a stalled download stays stalled, so 60 s with retry and read-back is kept.
+const DOWNLOAD: Duration = Duration::from_secs(60);
 /// A read from the own store (`local=true`) answers fast or not at all.
 const LOCAL: Duration = Duration::from_secs(20);
 const GRACE: Duration = Duration::from_secs(1);

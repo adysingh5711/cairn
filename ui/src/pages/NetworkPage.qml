@@ -93,6 +93,12 @@ Item {
                 Text { objectName: "linkLine"; Layout.fillWidth: true; text: W.linkLine[pg.store.linkState] || ""; color: Tokens.t.fg; font.pixelSize: Tokens.sizes.body; wrapMode: Text.Wrap }
                 Rectangle { Layout.fillWidth: true; height: 1; color: Tokens.t.bd }
                 Row2 { key: "Older posts"; value: pg.n && pg.n.store_error ? "not answering right now" : "can be loaded" }
+                Row2 {
+                    objectName: "snapshotRow"
+                    key: "Snapshot"
+                    // Best effort: never an error. Without a holder online it just is not there yet.
+                    value: pg.n && pg.n.snapshots && (pg.n.snapshots.imported_refs > 0 || pg.n.snapshots.published > 0) ? "available" : "not available yet"
+                }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Tokens.space.lg

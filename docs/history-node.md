@@ -10,7 +10,9 @@ Cairn saves one snapshot of each board for each day. A snapshot is a file with t
 
 The app works without a history node. A returning user gets missed posts from Delivery, from the Store peers and from the digest sync with other users. A new user gets recent posts the same way. A new user with no peers around gets older posts only if a node that holds the snapshots is online. That node can be an ordinary user node. A history node makes this more likely.
 
-This is a limit. A snapshot is available only while the node that published it, or a node that re-uploaded it, is online. If no such node is online, a new user sees no old posts until one is.
+Storage snapshots are best effort: a snapshot is available only while the publishing node or a node that fetched it is online and Storage downloads can stall; Cairn's guaranteed catch-up is Delivery backfill, Store query and peer digest sync.
+
+If no such node is online, a new user sees no old posts from snapshots and the app shows no error. The Network page says "snapshot: not available yet".
 
 ## What it can and cannot do
 
@@ -39,11 +41,13 @@ You can also turn the setting on in a running app. Call `prefs_set` with `{"hist
 2. If nobody announced a snapshot for that board and day, the node uploads one. It sends a `SnapshotRef` on the index topic. The `SnapshotRef` has the board, the day, the Storage CID, the sha256, the number of posts and the size.
 3. A node with `history_node` on downloads each snapshot that it hears about. It checks the size and the sha256. It sends every post through the normal check. It announces nothing extra.
 4. A new node with an empty store does the same for every snapshot it finds. It finds them on the index topic and in the Store peers.
-5. After a download passes the sha256 check, the node reads the blob back from its own store. If that read fails, it uploads the same bytes again, so that it holds the data block and not only the manifest. A download gets 120 seconds. A failed or cancelled download is tried again. The wait grows from 15 seconds to 10 minutes.
+5. After a download passes the sha256 check, the node reads the blob back from its own store. If that read fails, it uploads the same bytes again, so that it holds the data block and not only the manifest. A download gets 60 seconds. A failed or cancelled download is tried again. The wait grows from 15 seconds to 10 minutes.
 
 ## Known limit
 
-Storage 3.0.2 answers `exists` and `getAdvertise` for the manifest alone. A node with a cancelled download looks like a holder and is not. On 2026-11-07 we could not prove that a history node serves a blob after the first uploader goes offline. In every run, the data block did not reach any second node, even with the uploader online. So the re-upload step has not been tested end to end. See `docs/m0-findings.md`.
+Not proven. On 2026-11-07 the last retest (60 s download limit, one run, uploader online) had no second node finish a download. B and C both failed after 420 s with `timed out waiting for Storage`, and D (only C online) did not recover. So we have not shown that a history node serves a blob after the first uploader goes offline, and the re-upload step has never run end to end. On 2026-11-06 one run did finish downloads (B in 263 s, C in 265 s), so a download can work but it can also stall.
+
+Storage 3.0.2 answers `exists` and `getAdvertise` for the manifest alone. A node with a cancelled download looks like a holder and is not. See `docs/m0-findings.md`.
 
 A node publishes at most one snapshot for each board and each day, and at most 12 each hour.
 

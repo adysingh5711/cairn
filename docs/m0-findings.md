@@ -110,3 +110,14 @@ Code: `921b59e`. A download now gets 120 s (was 60 s). After a checked download 
 - Same script on 2026-11-06 (M0-g): B recovered in 263 s with a 60 s limit. A guess, not proven: a stalled stream is cut sooner by the shorter limit and the retry opens a new stream that works. A 120 s limit gave about two tries of A's blob in 420 s. The fixer saw downloads of 16 to 78 s that did finish.
 - Not proven: that a history node can serve a blob after the first uploader goes offline. Not proven: that it cannot. Do not claim "Storage 3.0.2 cannot make a second node a provider": this run never reached that question.
 - Next: rerun with the limit at 60 s and the retry as is, to test the guess. Then rerun the C-only step. Try `fetch(cid, ...)` only if the re-upload fails after a completed download.
+
+## Retest with the 60 s limit, 2026-11-07 (`RUNS=1 HOLDER=1 scripts/snapshot-e2e.sh`, last Storage attempt)
+Code: `921b59e` with `DOWNLOAD` back at 60 s (retry, backoff, read-back and re-upload unchanged). One run, 25 min, finished by itself.
+- A: board PASS, thread PASS, snapshot announced PASS (45 s after start), Storage address PASS (76 s).
+- B (fresh, snapshot only, A online): FAIL after 420 s, `timed out waiting for Storage`, state `downloading`, 0 imported.
+- C (history node, A online): FAIL after 420 s, same error. Address PASS.
+- D (A and B stopped, only C): FAIL after 420 s, same error.
+- Result: 4 PASS, 3 FAIL. No second node finished a download. The 2026-11-06 recovery (B in 263 s at 60 s) did not repeat, so the 60 s limit is not the cause of the stalls. The read-back and re-upload code never ran.
+- Proven limit: Storage snapshots are best effort. A snapshot is available only while the publishing node or a node that fetched it is online, and Storage downloads can stall. A history node serving a snapshot after the publisher left is NOT proven. Cairn's guaranteed catch-up is Delivery backfill, Store query and peer digest sync.
+- App with no snapshot: the Network page shows "Snapshot: not available yet" (a row that is never an error). `snapshot_error` is not in the error list, and `store_error` comes from Store queries only, so no banner appears. Covered by `test_network_counters_dropped_and_errors`.
+- No more Storage attempts planned.

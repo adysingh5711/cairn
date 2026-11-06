@@ -196,6 +196,7 @@ TestCase {
         var pg = m.stack.currentItem
         compare(find(pg, "counters").value, "sent 41 · received 380 · from storage 120 · deferred 2")
         compare(find(pg, "queueRow").value, "3 posts waiting to send")
+        compare(find(pg, "snapshotRow").value, "not available yet")   // no snapshot is not an error
         compare(pg.droppedTotal, 8)
         verify(!find(pg, "details").visible)                   // the technical terms sit in a fold
         compare(find(pg, "linkLine").text, "Offline. Your posts are saved here and go out when you reconnect.")   // the fixture has a send error
