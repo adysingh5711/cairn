@@ -5,6 +5,7 @@
 mod forum;
 mod link;
 mod net;
+mod store_blob;
 
 pub trait CairnCoreModule: Send + 'static {
     /// Returns `pong`.
@@ -100,6 +101,17 @@ pub trait CairnCoreModule: Send + 'static {
     /// for every board and thread view.
     fn changes(&mut self, since_rev: String) -> String;
 
+    // ---- Storage (late-joiner snapshots). Delivery never waits for it: these answer at once. ----
+
+    /// `{"ok":true,"node":{"ready","error"},"max_blob","jobs":[{id,kind:"put"|"get",state:"pending"|"done"|"error",
+    /// elapsed_ms,result:{cid,sha256,bytes[,text]}|error}]}`. Never calls Storage, so a missing or slow one cannot stall it.
+    fn storage_status(&mut self) -> String;
+    /// Uploads `text` to Storage on a worker thread (the first call also starts the node, up to 120 s).
+    /// Returns `{"ok":true,"job":N}`; the outcome shows in `storage_status`.
+    fn storage_put_test(&mut self, text: String) -> String;
+    /// Downloads `cid` on a worker thread. Returns `{"ok":true,"job":N}`; the bytes' sha256 and text show in `storage_status`.
+    fn storage_get_test(&mut self, cid: String) -> String;
+
     // RustModuleContext comes from the generated scaffold, so unit tests skip it.
     #[cfg(not(test))]
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
@@ -129,6 +141,7 @@ impl CairnCoreModule for Cairn {
     #[cfg(not(test))]
     fn on_context_ready(&mut self, ctx: &RustModuleContext) {
         let _ = guard(|| {
+            store_blob::set_dir(std::path::Path::new(&ctx.instance_persistence_path));
             forum::install(&self.f, std::path::Path::new(&ctx.instance_persistence_path), forum::PROD);
             String::new()
         });
@@ -319,6 +332,15 @@ impl CairnCoreModule for Cairn {
             let info = link::info();
             forum::call(&self.f, |f| f.network_status(info))
         })
+    }
+    fn storage_status(&mut self) -> String {
+        guard(|| store_blob::status_json().to_string())
+    }
+    fn storage_put_test(&mut self, text: String) -> String {
+        guard(|| serde_json::json!({ "ok": true, "job": store_blob::put_test(&text) }).to_string())
+    }
+    fn storage_get_test(&mut self, cid: String) -> String {
+        guard(|| serde_json::json!({ "ok": true, "job": store_blob::get_test(&cid) }).to_string())
     }
 }
 

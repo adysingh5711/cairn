@@ -8,6 +8,7 @@
   "description": "Core of Cairn, a private forum for Logos",
   "main": "cairn_core_plugin",
   "dependencies": [{ "name": "delivery_module", "version": "=0.3.3" }],
+  "optional_dependencies": [{ "name": "storage_module", "version": "=3.0.2" }],
   "codegen": {
     "rust": { "crate": "rust-lib", "trait": "CairnCoreModule" }
   },

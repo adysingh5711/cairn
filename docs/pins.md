@@ -17,7 +17,8 @@ The Delivery module 0.4.0 was published to the Logos catalog, then withdrawn. Th
 | Rust SDK source | from builder `0.3.3` | `core/rust-lib/Cargo.toml` path `../logos-rust-sdk-src` | The builder stages this folder. It is not in git. To make it: `nix build github:logos-co/logos-module-builder/0.3.3#rust-sdk-src --out-link core/logos-rust-sdk-src`. |
 | Qt for the QML tests | 6.9.2 | the nixpkgs in builder `0.3.3` | `scripts/qmltest.sh` and the `qml` CI job use it. |
 | Rust crates | `Cargo.lock` | `core/rust-lib/Cargo.lock`, `core/rust-lib/logic/Cargo.lock` | Commit the lock files. |
-| Storage module | `3.0.2` (planned) | not set | Cairn does not depend on Storage yet. When it does, pin it the same way as Delivery: `{ "name": "storage_module", "version": "=3.0.2" }`. |
+| Storage module (runtime) | `=3.0.2` | `core/metadata.json`, `optional_dependencies` | Optional on purpose: the loader never requires or loads it, so `cairn_core` loads and Delivery works when Storage is absent. Basecamp 0.3.2 bundles 3.0.2 (the latest tag). Something else must load it (Basecamp, or `load-module storage_module` in `scripts/storage-two-node.sh`). |
+| Storage module (build) | tag `v3.0.2` | `core/flake.nix`, input `storage_module`. The revision is in `core/flake.lock`. | Builds the typed client wrapper only. Keep it equal to the runtime pin. |
 | Basecamp | `0.3.2` (target) | not set | The stable release that we test against. Basecamp is not part of the package. |
 
 ## How the version text works
@@ -30,7 +31,7 @@ The resolver reads these forms: `=0.3.3` (exact), `0.3.3` (also exact), `~0.3.0`
 2. Run `nix build ./core#lgx-portable --out-link result-core`. Run `nix build ./ui#lgx-portable --override-input cairn_core path:./core --out-link result-ui`.
 3. Run `python3 scripts/check-lgx-manifest.py result-core/*.lgx core/metadata.json`.
 4. Run `cargo test` in `core/rust-lib` and `core/rust-lib/logic`. Run `scripts/qmltest.sh`.
-5. If you changed Delivery, run `scripts/two-node.sh`. Then run `scripts/late-joiner.sh`.
+5. If you changed Delivery, run `scripts/two-node.sh`. Then run `scripts/late-joiner.sh`. If you changed Storage, run `scripts/storage-two-node.sh`.
 6. Update this page.
 
 The testnet 0.4 re-pin (decision D5) is one change of the Delivery rows and a check run.

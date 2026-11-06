@@ -15,6 +15,11 @@
       url = "github:logos-co/logos-delivery-module/v0.3.3";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
+    # Late-joiner snapshots. Same rule: the typed wrapper is built from this, Basecamp bundles the module (3.0.2).
+    storage_module = {
+      url = "github:logos-co/logos-storage-module/v3.0.2";
+      inputs.logos-module-builder.follows = "logos-module-builder";
+    };
   };
 
   outputs = inputs@{ logos-module-builder, ... }:

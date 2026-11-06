@@ -45,3 +45,27 @@ Date: 2026-11-06. Check: `scripts/late-joiner.sh`. Result: PASS (two runs). Unit
 - **Backfill versus Store.** On the default topic, Delivery's own backfill delivered A's messages to a fresh B as `source: history` before `store_query` ran, even with no `last-online` row. Use a separate topic when you test the Store path alone.
 - **Reply shape.** The module returns `StoreQueryResponseHex`: `statusCode`, `messages[].messageHash` (0x hex) and `message.payload` (base64), `paginationCursor`. A `value` can be an object or a JSON string, so the glue accepts both.
 - **Time limits.** One `logoscore call store_query` can run long if peers are slow: each query has a 10 s timeout and the whole call stops starting queries after 40 s.
+
+# M0-f: Storage spike (late-joiner snapshot layer)
+
+Date: 2026-11-06. Check: `scripts/storage-two-node.sh`. Result: PASS three times on the real network (`logos.test` Storage network, default config). Unit tests: `cd core/rust-lib && cargo test`.
+
+## What was built
+- `core/rust-lib/src/store_blob.rs`: adapted from Pukaar's `storage.rs`. `Blobs::upload(bytes) -> cid` and `Blobs::download(cid, Option<sha256>) -> bytes`. Upload is 1 byte to 8 MiB (`MAX_BLOB`). A download is size-checked before it is read and checked against the sha256 when the caller has one (a `SnapshotRef` has). Not ported: `reseed`.
+- Trait methods `storage_status()`, `storage_put_test(text)`, `storage_get_test(cid)`. The put and get answer `{"ok":true,"job":N}` at once and a worker thread does the Storage call. `storage_status` never calls Storage, so a missing or slow Storage cannot stall a module call. The job result (cid, sha256, bytes, text, elapsed_ms) shows in `storage_status.jobs`. `storage_get_test` returns the sha256 of the bytes, the script compares it with its own.
+- `storage_module` is in `optional_dependencies` (`=3.0.2`). As a hard `dependencies` entry, `cairn_core` did not load when `storage_module` was absent ("Missing dependencies detected", `scripts/forum-e2e.sh` FAIL at "A reaches Ready"). As optional, `scripts/forum-e2e.sh` PASSes without `storage_module` in the module dir.
+
+## Answers
+- **Bootstrap and discovery that worked.** Nothing manual. The default config (`loadConfigOrDefault`) bootstraps from the `logos.test` entry nodes (about 7 answered, TCP 8070 and 8091). Both nodes found the DHT in 1 to 2 s. No `bootstrap-node`, no SPR copy, no `nat` override was needed. The module's config must get its own `data-dir` and `listen-port` 0, as in Pukaar.
+- **A needs a reachable address first.** A fresh node announces no address (`debug.addrs` is empty). About 35 s after start it gets relay (`p2p-circuit`) addresses through the entry nodes (35, 35, 36, 36 s in four runs). A download started before that fails with "Failed to start download" (the manifest cannot be found). The advertiser then needs some more seconds to publish the record.
+- **Time to first upload.** 2 to 3 s from the first call, node start included (`init`, `start`, upload of 33 bytes). The node itself is up in under 2 s on 3.0.2.
+- **Time to first download.** B (fresh data dir, node started after A's upload and A's address) needed 16 s, 54 s and 78 s wall from B's first call to the verified bytes. The first try failed in two of three runs (`Failed to start download` after 32 s, or our 60 s event wait), the second took 3 to 19 s. So the caller must retry. The test retries for up to 120 s.
+- **Size limits seen.** Only 33-byte blobs were tried here. The 8 MiB cap is ours. The node default quota is 20 GiB per node, `block-ttl` 30 d. Test a 1 MiB snapshot before relying on it.
+- **Does the fleet keep a blob when A goes offline?** No. With `OFFLINE=1` (A stopped after it announced an address, B starts afterwards) B failed four times in 134 s with "Failed to start download", and the script printed FAIL. Replication is organic: a blob lives only while a node that holds it is up. A second node must have fetched it first. This is what the volunteer history node of D3 is for. The entry nodes do not store it.
+- **Failures seen.** (1) The first call with the empty `CAIRN_STORAGE_CFG` variable was parsed as JSON. Fixed: an empty value counts as unset. (2) `downloadToUrl` itself can wait longer than 10 s for a provider (seen: 12 s, then a timeout error). The call limit is now 60 s. (3) After a stop, the Storage process needed a forced kill ("did not terminate gracefully"). (4) `cargo test` cannot link the SDK (no module host), so `store_blob.rs` swaps the proxy for an empty stand-in under test, as `link.rs` does for Delivery.
+- **Delivery does not depend on Storage.** The Storage bring-up runs only on worker threads. `scripts/forum-e2e.sh` PASS with `storage_module` absent. `storage_module` is loaded in the Storage script only.
+
+## Needed for the snapshot layer
+- Upload a snapshot only after the node announces an address (poll the module's `debug`, or wait about 45 s after start), and treat the first fetch of a new joiner as a retry loop with the 60 s fallback to `Have`-driven re-sends from 6.2.
+- A snapshot is fetchable only while its uploader, or a node that fetched it, is online. Re-upload refreshes the 30 d expiry. Run at least one volunteer node that fetches each new `SnapshotRef`.
+- The script gives each node its own `HOME`, because `init` writes `$HOME/.logos_storage/config.json`. The wrapper restores that file after `init`, but a second Basecamp profile can still race it.

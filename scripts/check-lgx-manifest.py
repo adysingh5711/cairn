@@ -100,6 +100,8 @@ BUILD_ONLY = {
     '"Manifest schema")',
     "provides": "UI dependency-graph hint, not copied by the pinned bundle.sh allowlist",
     "uses": "UI dependency-graph hint, not copied by the pinned bundle.sh allowlist",
+    "optional_dependencies": "builder docs (configuration.md, three dependency kinds): never loaded, never "
+    "required, not bundled. It only shapes the typed client wrapper at build time",
     "include": "consumed by the module builder when staging the payload",
 }
 
