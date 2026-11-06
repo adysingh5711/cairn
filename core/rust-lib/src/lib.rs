@@ -2,6 +2,7 @@
 //! derives the .lidl from it. Rules live in `./logic` (cairn_logic, testable without Nix);
 //! `link.rs` only moves bytes between that crate and Delivery.
 
+mod forum;
 mod link;
 
 pub trait CairnCoreModule: Send + 'static {
@@ -24,6 +25,49 @@ pub trait CairnCoreModule: Send + 'static {
     /// `{"ok":true,"link","connection","preset","topic","link_error","send_error","sends":[],"messages":[]}`.
     fn poll(&mut self) -> String;
 
+    // ---- forum (local operations; the network glue comes later). Every method returns JSON. ----
+    // Errors use the `{"ok":false,"error":{code,message}}` shape: `invalid`, `not_found`, `busy`, `internal`.
+    // `who` is `{"mode":"uid"|"alias"|"anonymous","name":"..","show_uid":bool}`. Ids are 64 hex characters.
+    // Posting answers at once with `{"local_id","state":"mining"}`; proof-of-work runs on a worker thread
+    // and the post shows in the views when it is done (watch `outbox_list`).
+
+    /// `{"ok":true,"accounts":[{id,name,policy,epoch,created}]}`. Never seeds.
+    fn accounts_list(&mut self) -> String;
+    /// `policy`: `never`, `per_board`, `per_thread` or `time:<days>`. Returns `{"ok":true,"account":{..}}`.
+    fn account_create(&mut self, name: String, policy: String) -> String;
+    /// A new identity for later posts. Returns `{"ok":true,"account":{..}}`.
+    fn account_rotate(&mut self, id: String) -> String;
+    /// Returns `{"ok":true,"blob":"cairn-acct-1:..."}`. The password has at least 8 characters.
+    fn backup_export(&mut self, password: String) -> String;
+    /// Merges the accounts of a backup. Returns `{"ok":true,"imported":N,"accounts":[..]}`.
+    fn backup_import(&mut self, blob: String, password: String) -> String;
+    /// `{"ok":true,"boards":[{id,name,description,min_pow,threads,created_ms,last_ms}]}`, most active first.
+    fn boards_list(&mut self) -> String;
+    /// Returns `{"ok":true,"local_id","state"}`; the board appears when mined.
+    fn board_create(&mut self, name: String, description: String) -> String;
+    /// `{"ok":true,"board":{id,name,description,min_pow,creator,mods,created_ms,last_ms},"threads":[{id,title,author,preview,replies,created_ms,last_ms,retracted,muted,mod_hidden,state}]}`.
+    fn board_view(&mut self, board: String) -> String;
+    /// `{"ok":true,"board":{id,name},"thread":{id,title,post,last_ms,reply_count},"replies":[{post,parent,parent_missing,depth}]}`.
+    /// A post is `{id,author:{kind,label,key?,fingerprint?,name?},hlc,ms,text,edited,retracted,mod_hidden,muted,state}`.
+    fn thread_view(&mut self, thread: String) -> String;
+    fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String) -> String;
+    /// `parent` is a reply id, or empty to answer the thread.
+    fn reply_create(&mut self, account: String, board: String, thread: String, parent: String, text: String, who: String) -> String;
+    /// New text for one of the account's own, non-anonymous posts (`target` is the post id).
+    fn edit(&mut self, account: String, target: String, text: String) -> String;
+    fn retract(&mut self, account: String, target: String) -> String;
+    /// Hides every post of this author key (64 hex, from a post's `author.key`). Local only.
+    fn mute(&mut self, key: String) -> String;
+    fn draft_save(&mut self, key: String, text: String) -> String;
+    /// `{"ok":true,"drafts":[{key,title,text,at}]}`.
+    fn drafts_list(&mut self) -> String;
+    /// `{"ok":true,"entries":[{key,kind,state,title,text,attempts,error,retry_at,refused,id,created}]}`.
+    /// `state`: `mining`, `queued`, `sending`, `sent` or `failed`.
+    fn outbox_list(&mut self) -> String;
+    fn outbox_retry(&mut self, key: String) -> String;
+    /// A failed or mining entry goes back to a draft.
+    fn outbox_edit(&mut self, key: String) -> String;
+
     // RustModuleContext comes from the generated scaffold, so unit tests skip it.
     #[cfg(not(test))]
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
@@ -34,10 +78,19 @@ pub trait CairnCoreModule: Send + 'static {
 #[cfg(not(test))]
 include!(concat!(env!("CARGO_MANIFEST_DIR"), "/generated/provider_gen.rs"));
 
+/// The forum sits behind one lock (`Shared`); mining workers hold a clone of it.
 #[derive(Default)]
-struct Cairn;
+struct Cairn {
+    f: forum::Shared,
+}
 
 impl CairnCoreModule for Cairn {
+    // Same file layout and resume rules as Pukaar: state lives in the per-instance persistence dir.
+    #[cfg(not(test))]
+    fn on_context_ready(&mut self, ctx: &RustModuleContext) {
+        forum::install(&self.f, std::path::Path::new(&ctx.instance_persistence_path), forum::PROD);
+    }
+
     fn ping(&mut self) -> String {
         "pong".into()
     }
@@ -61,6 +114,64 @@ impl CairnCoreModule for Cairn {
     fn store_query(&mut self, topic: String, since_ms: i64, limit: i64) -> String {
         link::store_query(&topic, since_ms, limit)
     }
+
+    fn accounts_list(&mut self) -> String {
+        forum::call(&self.f, |f| f.accounts_list())
+    }
+    fn account_create(&mut self, name: String, policy: String) -> String {
+        forum::call(&self.f, |f| f.account_create(&name, &policy))
+    }
+    fn account_rotate(&mut self, id: String) -> String {
+        forum::call(&self.f, |f| f.account_rotate(&id))
+    }
+    fn backup_export(&mut self, password: String) -> String {
+        forum::call(&self.f, |f| f.backup_export(&password))
+    }
+    fn backup_import(&mut self, blob: String, password: String) -> String {
+        forum::call(&self.f, |f| f.backup_import(&blob, &password))
+    }
+    fn boards_list(&mut self) -> String {
+        forum::call(&self.f, |f| f.boards_list())
+    }
+    fn board_create(&mut self, name: String, description: String) -> String {
+        forum::call(&self.f, |f| f.board_create(&name, &description))
+    }
+    fn board_view(&mut self, board: String) -> String {
+        forum::call(&self.f, |f| f.board_view(&board))
+    }
+    fn thread_view(&mut self, thread: String) -> String {
+        forum::call(&self.f, |f| f.thread_view(&thread))
+    }
+    fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String) -> String {
+        forum::call(&self.f, |f| f.thread_create(&account, &board, &title, &text, &who))
+    }
+    fn reply_create(&mut self, account: String, board: String, thread: String, parent: String, text: String, who: String) -> String {
+        forum::call(&self.f, |f| f.reply_create(&account, &board, &thread, &parent, &text, &who))
+    }
+    fn edit(&mut self, account: String, target: String, text: String) -> String {
+        forum::call(&self.f, |f| f.edit(&account, &target, &text))
+    }
+    fn retract(&mut self, account: String, target: String) -> String {
+        forum::call(&self.f, |f| f.retract(&account, &target))
+    }
+    fn mute(&mut self, key: String) -> String {
+        forum::call(&self.f, |f| f.mute(&key))
+    }
+    fn draft_save(&mut self, key: String, text: String) -> String {
+        forum::call(&self.f, |f| f.draft_save(&key, &text))
+    }
+    fn drafts_list(&mut self) -> String {
+        forum::call(&self.f, |f| f.drafts_list())
+    }
+    fn outbox_list(&mut self) -> String {
+        forum::call(&self.f, |f| f.outbox_list())
+    }
+    fn outbox_retry(&mut self, key: String) -> String {
+        forum::call(&self.f, |f| f.outbox_retry(&key))
+    }
+    fn outbox_edit(&mut self, key: String) -> String {
+        forum::call(&self.f, |f| f.outbox_edit(&key))
+    }
 }
 
 #[cfg(not(test))]
@@ -75,7 +186,7 @@ mod tests {
 
     #[test]
     fn ping_and_version() {
-        let mut c = Cairn;
+        let mut c = Cairn::default();
         assert_eq!(c.ping(), "pong");
         assert_eq!(c.version(), "0.0.1");
     }
@@ -83,7 +194,7 @@ mod tests {
     // One test: the link state is a process-wide static.
     #[test]
     fn glue_reports_link_down_and_refuses_sends_without_delivery() {
-        let mut c = Cairn;
+        let mut c = Cairn::default();
         let v: serde_json::Value = serde_json::from_str(&c.poll()).unwrap();
         assert_eq!(v["link"], "Down");
         let v: serde_json::Value = serde_json::from_str(&c.start(String::new())).unwrap();
