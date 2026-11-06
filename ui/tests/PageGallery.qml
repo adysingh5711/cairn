@@ -1,5 +1,5 @@
 // TEMPORARY, not shipped: the shell with the Boards and Board pages in every state, each tile its own Main on a FakeCore, for review.
-// Run by scripts/ui-shots.sh: qml PageGallery.qml -- dark|light <out.png> [pages|thread|outbox]  (the third argument picks the set of tiles)
+// Run by scripts/ui-shots.sh: qml PageGallery.qml -- dark|light <out.png> [pages|thread|outbox|onboarding|accounts|network|settings]  (the third argument picks the set of tiles)
 pragma ComponentBehavior: Bound
 import QtQuick
 import "../src"
@@ -42,9 +42,34 @@ Window {
             { title: "Outbox: refused, failed with a timer, preparing, queued, sending, sent", kind: "outbox", w: 1432, h: 1180 },
             { title: "Outbox, narrow", kind: "outbox", w: 704, h: 1180 },
             { title: "Outbox, empty", kind: "outboxEmpty", w: 704, h: 400 },
-            { title: "Outbox loading", kind: "outboxLoading", w: 704, h: 400 }]
+            { title: "Outbox loading", kind: "outboxLoading", w: 704, h: 400 }],
+        onboarding: [
+            { title: "Onboarding 1: welcome", kind: "ob0", w: 1000, h: 640 },
+            { title: "Onboarding 2: name and key policy", kind: "ob1", w: 1000, h: 760 },
+            { title: "Onboarding 2, narrow and short", kind: "ob1", w: 704, h: 520 },
+            { title: "Onboarding 3: backup reminder", kind: "ob2", w: 1000, h: 560 },
+            { title: "Onboarding 3, backup made", kind: "ob2done", w: 704, h: 560 }],
+        accounts: [
+            { title: "Accounts", kind: "acc", w: 1432, h: 330 },
+            { title: "Accounts, narrow", kind: "acc", w: 704, h: 330 },
+            { title: "Accounts, loading", kind: "accLoading", w: 704, h: 300 },
+            { title: "Rotate now: confirm", kind: "accRotate", w: 704, h: 360 },
+            { title: "Export backup: the string", kind: "accExport", w: 704, h: 520 },
+            { title: "Import backup: wrong password", kind: "accImport", w: 704, h: 520 }],
+        network: [
+            { title: "Network: connected", kind: "net", w: 1432, h: 640 },
+            { title: "Network: offline, dropped list open, last errors", kind: "netBad", w: 704, h: 900 },
+            { title: "Network: catching up", kind: "netCatch", w: 704, h: 640 },
+            { title: "Network loading", kind: "netLoading", w: 704, h: 300 }],
+        settings: [
+            { title: "Settings", kind: "set", w: 1432, h: 640 },
+            { title: "Settings, narrow", kind: "set", w: 704, h: 640 }]
     })
     readonly property var tiles: allTiles[set] || pageTiles
+    readonly property var netFull: ({ link: "Ready", connection: "Connected", preset: "logos.dev", peers: null, last_seen: Date.now() - 12000, outbox_pending: 3,
+        counters: { sent: 41, deferred: 2, received: 380, received_store: 120, suppressed: 0,
+                    dropped: { key: 0, board: 0, global: 0, bad_sig: 1, bad_pow: 2, malformed: 0, wrong_topic: 5, full: 0 } },
+        link_error: null, send_error: null, store_error: null, net_error: null })
     readonly property var pageTiles: [
         { title: "Boards, with a board being prepared", kind: "boards", w: 1432, h: 480 },
         { title: "Board", kind: "board", w: 1432, h: 520 },
@@ -71,6 +96,8 @@ Window {
                 required property var modelData
                 width: modelData.w; height: modelData.h + 28
                 FakeCore { id: core }
+                // Dialogs belong to the whole window: here they sit in their tile, without the scrim, so tiles do not hide each other.
+                function show(d, fill) { d.modal = false; d.parent = main; d.open(); fill(d) }
                 Text { text: tile.modelData.title; color: Tokens.t.muted; font.pixelSize: Tokens.sizes.small }
                 Main {
                     id: main
@@ -86,7 +113,15 @@ Window {
                         if (k.indexOf("thread") === 0) core.threadData = k === "threadMine" ? fx.sample({ mine: true, author: fx.aliasUid })
                             : k === "threadEmpty" ? Object.assign(fx.sample(), { replies: [] }) : k === "threadError" ? null : fx.sample()
                         if (k.indexOf("outbox") === 0) core.outbox = k === "outboxEmpty" ? [] : fx.outbox()
-                        if (k === "loading" || k === "outboxLoading") { if (k === "outboxLoading") main.go("outbox"); return }
+                        if (k.indexOf("ob") === 0) core.accounts = []
+                        if (k.indexOf("net") === 0) core.net = k === "netBad" ? Object.assign({}, win.netFull, { connection: "Disconnected", send_error: "no relay answered",
+                            store_error: "no storage peer answered in 10 s" }) : win.netFull
+                        if (k === "loading" || k === "outboxLoading" || k === "accLoading" || k === "netLoading") {
+                            if (k === "outboxLoading") main.go("outbox")
+                            if (k === "accLoading") main.go("accounts")
+                            if (k === "netLoading") main.go("network")
+                            return
+                        }
                         store.tick()
                         if (k.indexOf("thread") === 0) {
                             main.openBoard("b1", "Rust help")
@@ -94,9 +129,23 @@ Window {
                             if (k === "threadLoading") store.thread = null
                         }
                         if (k.indexOf("outbox") === 0) main.go("outbox")
+                        if (k.indexOf("ob") === 0) {
+                            var ob = main.children.filter(function (c) { return c.form !== undefined })[0]
+                            ob.step = k === "ob0" ? 0 : k === "ob1" ? 1 : 2
+                            if (k === "ob2" || k === "ob2done") ob.form.name = "Personal"
+                            ob.backedUp = k === "ob2done"
+                        }
+                        if (k.indexOf("acc") === 0) main.go("accounts")
+                        if (k.indexOf("net") === 0) main.go("network")
+                        if (k === "set") main.go("settings")
+                        if (k === "accRotate") tile.show(main.stack.currentItem.rotateDialog, function (d) { main.stack.currentItem.ask(core.accounts[0]) })
+                        if (k === "accExport") tile.show(main.stack.currentItem.exportDialog, function (d) { d.password = "correct horse"; d.submit() })
+                        if (k === "accImport") tile.show(main.stack.currentItem.importDialog, function (d) {
+                            d.blob = "cairn-acct-1:Zm9vYmFy"; d.password = "wrong password"; d.submit() })
+                        if (k === "netBad") main.stack.currentItem.droppedOpen = true
                         if (k === "board" || k === "boardEmpty" || k === "boardLoading") openBoard("b1", "Rust help")
                         if (k === "boardLoading") store.board = null
-                        if (k === "catching") { store.catchUpCount = 120; store.catchingUp = true }
+                        if (k === "catching" || k === "netCatch") { store.catchUpCount = 120; store.catchingUp = true }
                         if (k === "coreError") store.coreError = "No answer from the core"
                     }
                 }

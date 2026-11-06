@@ -118,3 +118,25 @@ function errorText(r) {
     var lead = errorWords[e.code] || "Something went wrong"
     return e.message ? lead + ": " + e.message : lead
 }
+
+// Rotation policies (core names) in words: the chooser lists and the Accounts rows read from here.
+var policies = [
+    { id: "per_board", label: "Every board", note: "You post under a different key in each board. Nobody can tell that two boards have the same writer." },
+    { id: "per_thread", label: "Every thread", note: "A different key in every thread. The strongest separation, and the most keys." },
+    { id: "time:7", label: "Every 7 days", note: "Your key changes once a week. Older posts keep the key they were made with." },
+    { id: "never", label: "Never", note: "One key everywhere. Easy to recognise you, but anyone can link all your posts." }
+]
+function policyLabel(p) {
+    var hit = policies.filter(function (x) { return x.id === p })[0]
+    var d = /^time:(\d+)$/.exec(p || "")
+    return hit ? hit.label : d ? "Every " + plural(+d[1], "day") : "Unknown"
+}
+// A backup_import / backup_export failure in words. The core says "wrong password or damaged backup" for a bad password.
+function backupError(r) {
+    var m = r && r.error && r.error.message ? r.error.message : ""
+    if (m.indexOf("wrong password") >= 0) return "That password does not open this backup. Check it and try again."
+    if (m.indexOf("at least") >= 0) return "The password needs at least 8 characters."
+    if (m.indexOf("nothing to back up") >= 0) return "There is nothing to back up yet."
+    if (r && r.error && r.error.code === "invalid") return "This is not a Cairn backup, or it is damaged. Paste the whole text."
+    return errorText(r) || "Something went wrong. Try again."
+}

@@ -1,5 +1,5 @@
 // Cairn shell (spec 6 and 9 step 7): left rail, banner slot, breadcrumb, StackView. Pages take `store` and never call the core.
-// Rail: Ctrl+1..5. Esc or Backspace goes up one level. No account yet: OnboardingGate takes the whole window.
+// Rail: Ctrl+1..5. Esc or Backspace goes up one level. No account yet: OnboardingPage takes the whole window until it is done.
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Controls.Basic
@@ -30,6 +30,9 @@ Item {
     readonly property bool railOpen: width >= Tokens.size.railBreak
     readonly property real margin: width >= Tokens.size.wideBreak ? Tokens.space.xxl : Tokens.space.xl
     readonly property bool needsAccount: store.accounts !== null && store.accounts.length === 0
+    // Stays true after the account exists, so the backup step is shown. OnboardingPage.done clears it.
+    property bool onboarding: false
+    onNeedsAccountChanged: if (needsAccount) onboarding = true
     readonly property int pendingCount: (store.outbox || []).filter(function (e) { return e.state !== "sent" }).length
     property string boardName: ""
     property string threadName: ""
@@ -56,8 +59,7 @@ Item {
         store.openThread("")
         store.openBoard("")
         page = p
-        var own = p === "boards" || p === "outbox"
-        stack.replace(null, p === "boards" ? boardsC : p === "outbox" ? outboxC : stubC, own ? {} : { title: rail.filter(function (r) { return r.page === p })[0].label })
+        stack.replace(null, { boards: boardsC, outbox: outboxC, accounts: accountsC, network: networkC, settings: settingsC }[p])
     }
     function openBoard(id, name) { boardName = name; store.openBoard(id); stack.push(boardC) }
     function openThread(id, title) { threadName = title; store.openThread(id); stack.push(threadC) }
@@ -82,10 +84,10 @@ Item {
 
     Rectangle { anchors.fill: parent; color: Tokens.t.page }
 
-    OnboardingGate { visible: root.needsAccount; anchors.fill: parent; store: root.store }
+    OnboardingPage { visible: root.onboarding; anchors.fill: parent; store: root.store; onDone: root.onboarding = false }
 
     RowLayout {
-        visible: !root.needsAccount
+        visible: !root.onboarding
         anchors.fill: parent
         spacing: 0
         Rectangle {
@@ -257,5 +259,7 @@ Item {
     Component { id: boardC; BoardPage { store: root.store; onBack: root.up(); onOpened: function (id, title) { root.openThread(id, title) } } }
     Component { id: threadC; ThreadPage { store: root.store; onBack: root.up() } }
     Component { id: outboxC; OutboxPage { store: root.store } }
-    Component { id: stubC; StubPage {} }
+    Component { id: accountsC; AccountsPage { store: root.store } }
+    Component { id: networkC; NetworkPage { store: root.store } }
+    Component { id: settingsC; SettingsPage { store: root.store } }
 }

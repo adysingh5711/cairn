@@ -16,6 +16,7 @@ QtObject {
     property var actionReply: ({ ok: true })   // edit, retract, mute, outbox_retry, outbox_edit
     property var createReply: ({ ok: true, local_id: "k1", state: "mining" })
     property var accountReply: null            // null: answers with the account it was asked for
+    property string backupPassword: "correct horse"   // the password backup_import accepts
     property string rev: "2"
     property var dirty: ["boards", "accounts", "outbox", "network", "drafts", "board:*", "thread:*"]
 
@@ -35,6 +36,17 @@ QtObject {
         else if (method === "board_create" || method === "thread_create" || method === "reply_create") r = createReply
         else if (["edit", "retract", "mute", "outbox_retry", "outbox_edit"].indexOf(method) >= 0) r = typeof actionReply === "function" ? actionReply(method, args) : actionReply
         else if (method === "account_create") r = accountReply || { ok: true, account: { id: "77b0e9c4a1d2f300", name: args[0], policy: args[1], epoch: 1, created: 0 } }
+        if (method === "account_create" && r.ok === true) accounts = accounts.concat([r.account])
+        else if (method === "account_rotate") {
+            var hit = accounts.filter(function (a) { return a.id === args[0] })[0]
+            if (!hit) r = { ok: false, error: { code: "not_found", message: "no such account" } }
+            else { hit.epoch = (hit.epoch || 1) + 1; accounts = accounts.slice(); r.account = hit }
+        }
+        else if (method === "backup_export") r = args[0].length < 8 ? { ok: false, error: { code: "invalid", message: "password must be at least 8 characters" } }
+            : { ok: true, blob: "cairn-acct-1:AAAA0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_0123456789abcdefghijklmnop" }
+        else if (method === "backup_import") r = args[0].indexOf("cairn-acct-1:") !== 0 ? { ok: false, error: { code: "invalid", message: "not a Cairn backup" } }
+            : args[1] !== backupPassword ? { ok: false, error: { code: "invalid", message: "wrong password or damaged backup" } }
+            : { ok: true, imported: 1, accounts: accounts }
         cb(JSON.stringify(r))
     }
 }

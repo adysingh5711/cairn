@@ -1,5 +1,5 @@
 // Shell and pages against FakeCore (no core): rail, shortcuts, breadcrumb, Esc, banners per link state, empty and loading states,
-// the new-board flow and the first-account gate.
+// the new-board flow and the first-account flow.
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtTest
@@ -179,13 +179,20 @@ TestCase {
         fake.accounts = []
         var m = make()
         verify(m.needsAccount)
-        var gate = m.children.filter(function (c) { return c.nameField !== undefined })[0]
+        verify(m.onboarding)
+        var gate = m.children.filter(function (c) { return c.form !== undefined })[0]
         verify(gate.visible)
-        compare(gate.nameField.text, "")
-        gate.nameField.text = "Mira"
-        gate.policy = "never"
+        compare(gate.step, 0)
+        gate.step = 1
+        compare(gate.form.nameField.text, "")
+        gate.form.nameField.text = "Mira"
+        gate.form.policy = "never"
         gate.create()
         compare(JSON.stringify(fake.last("account_create").args), JSON.stringify(["Mira", "never"]))
         verify(!m.needsAccount)
+        verify(m.onboarding)            // the backup step is still on screen
+        compare(gate.step, 2)
+        gate.done()
+        verify(!m.onboarding)
     }
 }
