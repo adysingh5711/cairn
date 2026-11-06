@@ -56,7 +56,11 @@ QtObject {
         onTriggered: store.tick()
     }
 
+    // The core does not bring Delivery up by itself: the first tick asks it to (empty preset = the default network).
+    property bool started: false
+
     function tick() {
+        if (!started) { started = true; Core.start(bridge, "", function () {}) }
         // A call that never came back must not stall the poller for ever.
         if (busy && Date.now() - busyAt > 20000) { busy = false; gen++ }
         if (busy) return

@@ -153,6 +153,16 @@ TestCase {
         compare(m.stack.currentItem.rows[0].name, "Garden")
     }
 
+    function test_mined_board_is_listed_once() {
+        var m = make()
+        // Found in the first real run: the core lists the board while its outbox entry is still unsent.
+        fake.boards = [{ id: "ab12", name: "Garden", description: "", threads: 0, last_ms: 0 }]
+        m.store.boards = fake.boards
+        m.store.outbox = [{ key: "k1", kind: "board", state: "queued", title: "Garden", id: "ab12" }]
+        compare(m.stack.currentItem.rows.length, 1)
+        compare(m.stack.currentItem.rows[0].pending, false)
+    }
+
     function test_new_board_error_keeps_text() {
         var m = make()
         var d = m.stack.currentItem.dialog

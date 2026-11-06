@@ -12,8 +12,11 @@ Item {
     signal opened(string id, string name)
 
     readonly property var boards: store.boards
-    // Outbox entries that create a board and are not on the network yet.
-    readonly property var preparing: (store.outbox || []).filter(function (e) { return e.kind === "board" && e.state !== "sent" })
+    // Outbox entries that create a board and are not on the network yet. The core lists a board as soon as it is mined, while its
+    // outbox entry is still on its way out: an entry whose board is already in the list is not shown a second time.
+    readonly property var preparing: (store.outbox || []).filter(function (e) {
+        return e.kind === "board" && e.state !== "sent" && !(boards || []).some(function (b) { return b.id === e.id })
+    })
     readonly property var rows: preparing.map(function (e) { return { id: "", name: e.title, description: "", pending: true } })
         .concat((boards || []).map(function (b) { return Object.assign({ pending: false }, b) }))
     readonly property bool empty: boards !== null && rows.length === 0
