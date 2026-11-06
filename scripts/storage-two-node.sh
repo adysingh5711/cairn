@@ -3,6 +3,8 @@
 # downloads it by CID and the sha256 must match. Prints PASS or FAIL. 120 s limit per phase.
 # Usage: scripts/storage-two-node.sh
 #   OFFLINE=1   stop A after the upload and before B fetches (does the fleet keep the blob?)
+#   SIZES="1024 8192 ..."  sweep: A uploads one random text blob per size (bytes), then for each size a fresh B (new data dir)
+#                          fetches it, 120 s limit each; prints "size N: PASS|FAIL s". Needs no other mode.
 #   CFG_A / CFG_B   JSON for CAIRN_STORAGE_CFG of a node (e.g. {"bootstrap-node":["spr:..."],"nat":"extip:127.0.0.1"})
 # Work dir: $CAIRN_STORAGE_DIR (default /tmp/cairn-storage-two-node), wiped at start. Each node gets its own HOME,
 # because storage_module `init` writes $HOME/.logos_storage/config.json.
@@ -44,15 +46,42 @@ fail() { echo "$*"; echo FAIL; exit 1; }
 
 # job <node> <method> <arg>: start a Storage job, poll storage_status each second, print the job JSON. Limit 120 s.
 job() {
-  local n=$1 id t0=$SECONDS j
+  local n=$1 id t0=$SECONDS j lim=${LIMIT:-120}
   id="$(call "$n" "$2" "$3" | jq -r '.job // empty')"; [ -n "$id" ] || { echo "no job id" >&2; return 1; }
-  while [ $((SECONDS - t0)) -lt 120 ]; do
+  while [ $((SECONDS - t0)) -lt "$lim" ]; do
     j="$(call "$n" storage_status | jq -c --argjson id "$id" '.jobs[] | select(.id == $id)')"
     case "$(jq -r .state <<<"$j")" in done) echo "$j"; return 0;; error) echo "$j"; return 1;; esac
     sleep 1
   done
   echo "timeout after 120 s: $j"; return 1
 }
+
+if [ -n "${SIZES:-}" ]; then
+  up a "${CFG_A:-}"
+  declare -a C; i=0
+  for sz in $SIZES; do
+    TXT="$(head -c $((sz * 2)) /dev/urandom | base64 | tr -dc 'A-Za-z0-9' | head -c "$sz")"
+    printf %s "$TXT" >"$W/blob-$sz"
+    J="$(job a storage_put_test "$TXT")" || { echo "size $sz: A upload FAILED: $J"; continue; }
+    C[$i]="$(jq -r .result.cid <<<"$J")"; echo "size $sz: A uploaded, cid ${C[$i]}"; i=$((i + 1))
+  done
+  t=$SECONDS
+  until [ "$(ctl a call storage_module debug | jq -r '.result.value | if type == "string" then fromjson else . end | .addrs | length' 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null; do
+    [ $((SECONDS - t)) -lt 120 ] || { echo "A announced no address"; break; }; sleep 2
+  done
+  i=0
+  for sz in $SIZES; do
+    cid="${C[$i]:-}"; i=$((i + 1)); [ -n "$cid" ] || { echo "size $sz: SKIP (no cid)"; continue; }
+    rm -rf "$W/b"; T1=$SECONDS; ok=FAIL; up b "${CFG_B:-}"
+    while [ $((SECONDS - T1)) -lt 120 ]; do   # retry until 120 s in all, like the single mode
+      LIMIT=$((120 - (SECONDS - T1))); J="$(job b storage_get_test "$cid")" && {
+        [ "$(jq -r '.result.sha256' <<<"$J")" = "$(shasum -a 256 <"$W/blob-$sz" | cut -d' ' -f1)" ] && ok=PASS; break; }
+      sleep 3
+    done
+    echo "size $sz: $ok $((SECONDS - T1)) s (incl. node start)"; down b
+  done
+  exit 0
+fi
 
 up a "${CFG_A:-}"
 echo "A storage_status: $(call a storage_status | jq -c '.node')"

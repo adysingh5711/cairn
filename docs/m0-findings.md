@@ -121,3 +121,24 @@ Code: `921b59e` with `DOWNLOAD` back at 60 s (retry, backoff, read-back and re-u
 - Proven limit: Storage snapshots are best effort. A snapshot is available only while the publishing node or a node that fetched it is online, and Storage downloads can stall. A history node serving a snapshot after the publisher left is NOT proven. Cairn's guaranteed catch-up is Delivery backfill, Store query and peer digest sync.
 - App with no snapshot: the Network page shows "Snapshot: not available yet" (a row that is never an error). `snapshot_error` is not in the error list, and `store_error` comes from Store queries only, so no banner appears. Covered by `test_network_counters_dropped_and_errors`.
 - No more Storage attempts planned.
+
+# M0-h: Storage transfer by blob size (2026-11-07)
+Check: `SIZES="1024 8192 16384 32768 49152 66560" scripts/storage-two-node.sh` (one run). A uploads one random alphanumeric text blob per size. Then, for each size, a fresh B (new data dir, new node start) fetches it by CID. B retries until 120 s are used. The blobs were never fetched before. A stayed online. Time includes the B node start.
+
+| Size (bytes) | Result | Seconds |
+|---|---|---|
+| 1024 (1 KiB) | PASS | 110 |
+| 8192 (8 KiB) | PASS | 28 |
+| 16384 (16 KiB) | FAIL | 123 |
+| 32768 (32 KiB) | FAIL | 123 |
+| 49152 (48 KiB) | FAIL | 123 |
+| 66560 (65 KiB) | FAIL | 123 |
+
+- Result: the largest passing size is 8 KiB. From 16 KiB up, B did not get the data in 120 s with A online. This fits the earlier snapshot stalls (about 65 KB). It is one run, so treat the limit as "between 8 and 16 KiB", not as exact. The 1 KiB run took 110 s, so a pass can also be slow (retries before the first provider was found).
+- Not tested: sizes between 8 and 16 KiB, a second run, and a node that already has a connection to A.
+
+## Proposed design (not built: more than 60 lines)
+Chunked snapshots with chunks of at most 8 KiB. A snapshot of about 65 KB is 9 chunks. The 1 MiB cap would be 128 chunks, so lower the cap first (for example 64 KiB, 8 chunks).
+- Reuse `logic/src/snapshot.rs`: keep the bundle and its sha256 as they are. Add `split(bundle) -> (manifest, chunks)` and `join(manifest, chunks)`. The manifest is a postcard list of (chunk cid, chunk sha256, size) plus the bundle sha256 and size. It is itself under 8 KiB.
+- `store_blob`: upload each chunk as its own blob, then the manifest. `SnapshotRef` carries the manifest cid. A fetcher downloads the manifest, then the chunks one at a time, checks each sha256, and joins them. `open` stays the final check.
+- Cost: each chunk is a new Storage download (up to 120 s each, with the same stalls and retries). Total time for 9 chunks may be minutes. Run the size test again at 12 KiB first, and a second run at 8 KiB, before building this.
