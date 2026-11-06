@@ -26,7 +26,7 @@ function short(hex, n) {
 }
 function clip(text, n) {
     text = (text || "").replace(/\s+/g, " ").trim()
-    return text.length > n ? text.slice(0, n).trimEnd() + "…" : text
+    return text.length > n ? text.slice(0, n).replace(/\s+$/, "") + "…" : text
 }
 
 // Author {kind, label, key?, fingerprint?, name?} from the core. The label already reads "uid 3fa2…",
@@ -87,13 +87,19 @@ function outboxState(e) {
     if (st === "failed") return e.refused ? { label: "Refused", icon: "x", hue: "danger" } : { label: "Failed", icon: "warn", hue: "danger" }
     return null
 }
+// The core's send error in plain words (free text from Delivery or the core; unknown ones show as they are).
+function plainReason(r) {
+    r = (r || "").trim()
+    return r === "" ? "unknown error" : r === "offline" ? "no connection to the Logos network" : r
+}
 // One plain line for a failed entry: why, and when the core tries again. now in ms.
 function failLine(e, now) {
     if (!e || e.state !== "failed") return ""
-    var why = e.error || "unknown error"
+    var why = plainReason(e.error)
     if (e.refused) return "This board refused the post: " + why + ". Edit and send again."
     var wait = e.retry_at ? Math.max(0, Math.ceil((e.retry_at - (now === undefined ? Date.now() : now)) / 1000)) : 0
-    return "Failed: " + why + (e.attempts ? " · tries " + e.attempts : "") + (wait ? " · retry in " + wait + " s" : "")
+    return "Failed: " + why + (e.attempts ? " · tries " + e.attempts : "")
+        + (wait ? " · retry in " + wait + " s" : e.retry_at ? " · retrying now" : " · press Retry now")
 }
 
 // A core reply that is not ok -> one plain sentence (or "" when it is ok).

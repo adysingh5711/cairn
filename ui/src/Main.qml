@@ -32,9 +32,13 @@ Item {
     readonly property bool needsAccount: store.accounts !== null && store.accounts.length === 0
     readonly property int pendingCount: (store.outbox || []).filter(function (e) { return e.state !== "sent" }).length
     property string boardName: ""
+    property string threadName: ""
     readonly property bool inBoard: page === "boards" && stack.depth > 1
+    readonly property bool inThread: page === "boards" && stack.depth > 2
     readonly property string boardTitle: store.board && store.board.board ? store.board.board.name : boardName
-    readonly property var crumbs: inBoard ? ["Boards", boardTitle] : [rail.filter(function (r) { return r.page === page })[0].label]
+    readonly property string threadTitle: store.thread && store.thread.thread ? store.thread.thread.title : threadName
+    readonly property var crumbs: inThread ? ["Boards", boardTitle, threadTitle] : inBoard ? ["Boards", boardTitle]
+        : [rail.filter(function (r) { return r.page === page })[0].label]
 
     // What the banner slot says (copy: spec section 7). null = nothing to say.
     readonly property var notice: store.coreError !== ""
@@ -49,13 +53,22 @@ Item {
 
     function go(p) {
         if (p === page && stack.depth === 1) return
+        store.openThread("")
         store.openBoard("")
         page = p
-        stack.replace(null, p === "boards" ? boardsC : stubC, p === "boards" ? {} : { title: rail.filter(function (r) { return r.page === p })[0].label })
+        var own = p === "boards" || p === "outbox"
+        stack.replace(null, p === "boards" ? boardsC : p === "outbox" ? outboxC : stubC, own ? {} : { title: rail.filter(function (r) { return r.page === p })[0].label })
     }
     function openBoard(id, name) { boardName = name; store.openBoard(id); stack.push(boardC) }
-    // Up one level: Board -> Boards. A rail page at the top does nothing.
-    function up() { if (stack.depth > 1) { stack.pop(); store.openBoard("") } }
+    function openThread(id, title) { threadName = title; store.openThread(id); stack.push(threadC) }
+    // Up one level: Thread -> Board -> Boards. A rail page at the top does nothing.
+    function up() {
+        if (stack.depth <= 1) return
+        if (stack.depth > 2) store.openThread(""); else store.openBoard("")
+        stack.pop()
+    }
+    // Back to the page at the given stack depth (a crumb: index + 1).
+    function upTo(depth) { while (stack.depth > depth) up() }
 
     focus: true
     Component.onCompleted: forceActiveFocus()
@@ -208,7 +221,7 @@ Item {
                             elide: Text.ElideRight
                             Accessible.role: crumb.last ? Accessible.StaticText : Accessible.Link
                             HoverHandler { id: link; cursorShape: crumb.last ? Qt.ArrowCursor : Qt.PointingHandCursor }
-                            TapHandler { enabled: !crumb.last; onTapped: root.up() }
+                            TapHandler { enabled: !crumb.last; onTapped: root.upTo(crumb.index + 1) }
                         }
                         Icon { visible: !crumb.last; name: "chev"; size: 12; color: Tokens.t.ph }
                     }
@@ -241,6 +254,8 @@ Item {
         }
     }
     Component { id: boardsC; BoardsPage { store: root.store; onOpened: function (id, name) { root.openBoard(id, name) } } }
-    Component { id: boardC; BoardPage { store: root.store; onBack: root.up() } }   // opened(id, title) goes to the Thread page when it lands
+    Component { id: boardC; BoardPage { store: root.store; onBack: root.up(); onOpened: function (id, title) { root.openThread(id, title) } } }
+    Component { id: threadC; ThreadPage { store: root.store; onBack: root.up() } }
+    Component { id: outboxC; OutboxPage { store: root.store } }
     Component { id: stubC; StubPage {} }
 }

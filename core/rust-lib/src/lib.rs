@@ -63,7 +63,7 @@ pub trait CairnCoreModule: Send + 'static {
     fn draft_save(&mut self, key: String, title: String, text: String) -> String;
     /// `{"ok":true,"drafts":[{key,title,text,at}]}`.
     fn drafts_list(&mut self) -> String;
-    /// `{"ok":true,"entries":[{key,kind,state,title,text,attempts,error,retry_at,refused,id,created}]}`.
+    /// `{"ok":true,"entries":[{key,kind,state,title,text,attempts,error,retry_at,refused,board,thread,parent,id,created}]}` (`board`, `thread`, `parent`: ids or null).
     /// `state`: `mining`, `queued`, `sending`, `sent` or `failed`.
     fn outbox_list(&mut self) -> String;
     fn outbox_retry(&mut self, key: String) -> String;

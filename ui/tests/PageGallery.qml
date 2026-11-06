@@ -1,5 +1,5 @@
 // TEMPORARY, not shipped: the shell with the Boards and Board pages in every state, each tile its own Main on a FakeCore, for review.
-// Run by scripts/ui-shots.sh: qml PageGallery.qml -- dark|light <out.png>
+// Run by scripts/ui-shots.sh: qml PageGallery.qml -- dark|light <out.png> [pages|thread|outbox]  (the third argument picks the set of tiles)
 pragma ComponentBehavior: Bound
 import QtQuick
 import "../src"
@@ -12,6 +12,7 @@ Window {
     color: Tokens.t.page
     Component.onCompleted: Tokens.scheme = args[0] === "light" ? "light" : "dark"
 
+    readonly property string set: args[2] || "pages"
     readonly property real now: Date.now()
     readonly property var uid: ({ kind: "uid", key: "3fa2c1d4e5f6aa", fingerprint: "3fa2c1d4e5f6", label: "uid 3fa2c1d4e5f6" })
     readonly property var aliasUid: ({ kind: "alias", name: "Mira", key: "3fa2c1d4e5f6aa", fingerprint: "3fa2c1d4e5f6", label: "Mira (3fa2c1d4e5f6)" })
@@ -29,7 +30,22 @@ Window {
         th(aliasUid, "Per-board keys and old posts", "Sent a test post a minute ago.", { state: "sending", mine: true, replies: 0 }),
         th(anon, "A question nobody can trace back to me", "Short and anonymous.", { replies: 1, last_ms: now - 86400000 })]
     // kind: what the tile shows. w: 1432 shows the 220 px rail, 704 the 56 px icon rail.
-    readonly property var tiles: [
+    readonly property var allTiles: ({
+        thread: [
+            { title: "Thread: every author mode, depth 0 to 4, pending, failed, collapsed, missing parent", kind: "thread", w: 1432, h: 1500 },
+            { title: "Thread, narrow with the icon rail", kind: "thread", w: 704, h: 900 },
+            { title: "Thread, my own root post (Edit and Retract)", kind: "threadMine", w: 1432, h: 420 },
+            { title: "Thread, no replies yet", kind: "threadEmpty", w: 704, h: 520 },
+            { title: "Thread loading", kind: "threadLoading", w: 704, h: 400 },
+            { title: "Thread not found", kind: "threadError", w: 704, h: 400 }],
+        outbox: [
+            { title: "Outbox: refused, failed with a timer, preparing, queued, sending, sent", kind: "outbox", w: 1432, h: 1180 },
+            { title: "Outbox, narrow", kind: "outbox", w: 704, h: 1180 },
+            { title: "Outbox, empty", kind: "outboxEmpty", w: 704, h: 400 },
+            { title: "Outbox loading", kind: "outboxLoading", w: 704, h: 400 }]
+    })
+    readonly property var tiles: allTiles[set] || pageTiles
+    readonly property var pageTiles: [
         { title: "Boards, with a board being prepared", kind: "boards", w: 1432, h: 480 },
         { title: "Board", kind: "board", w: 1432, h: 520 },
         { title: "Boards, empty", kind: "boardsEmpty", w: 704, h: 400 },
@@ -41,6 +57,7 @@ Window {
         { title: "Core error", kind: "coreError", w: 704, h: 400 },
         { title: "First account", kind: "onboarding", w: 704, h: 560 }]
 
+    ThreadFixtures { id: fx }
     Rectangle { anchors.fill: parent; color: Tokens.t.page }   // grabToImage skips the window colour
     Flow {
         id: flow
@@ -66,8 +83,17 @@ Window {
                         core.accounts = k === "onboarding" ? [] : core.accounts
                         if (k === "boards") core.outbox = [{ key: "k1", kind: "board", state: "mining", title: "Seed swap" }, { key: "k2", kind: "reply", state: "queued" }]
                         if (k === "offline") core.net = { link: "Ready", connection: "Disconnected", counters: { received_store: 0 } }
-                        if (k === "loading") return
+                        if (k.indexOf("thread") === 0) core.threadData = k === "threadMine" ? fx.sample({ mine: true, author: fx.aliasUid })
+                            : k === "threadEmpty" ? Object.assign(fx.sample(), { replies: [] }) : k === "threadError" ? null : fx.sample()
+                        if (k.indexOf("outbox") === 0) core.outbox = k === "outboxEmpty" ? [] : fx.outbox()
+                        if (k === "loading" || k === "outboxLoading") { if (k === "outboxLoading") main.go("outbox"); return }
                         store.tick()
+                        if (k.indexOf("thread") === 0) {
+                            main.openBoard("b1", "Rust help")
+                            main.openThread("t1", "How do I rotate keys?")
+                            if (k === "threadLoading") store.thread = null
+                        }
+                        if (k.indexOf("outbox") === 0) main.go("outbox")
                         if (k === "board" || k === "boardEmpty" || k === "boardLoading") openBoard("b1", "Rust help")
                         if (k === "boardLoading") store.board = null
                         if (k === "catching") { store.catchUpCount = 120; store.catchingUp = true }

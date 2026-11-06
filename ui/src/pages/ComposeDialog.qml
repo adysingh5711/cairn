@@ -1,4 +1,4 @@
-// The Composer in a modal (spec 6 Composer): New thread here, the docked reply version comes with the Thread page.
+// The Composer in a modal (spec 6 Composer): New thread, or a reply (kind "reply" with thread and replyTo, "" = the root post).
 // Posted or Cancel (or Esc) closes it. The Composer keeps its draft when it is cancelled.
 pragma ComponentBehavior: Bound
 import QtQuick
@@ -11,6 +11,8 @@ Popup {
     property var store: null
     property string kind: "thread"
     property string board: ""
+    property string thread: ""
+    property string replyTo: ""
     property string heading: ""
     property string notice: ""
     property string draftId: ""
@@ -44,6 +46,8 @@ Popup {
             store: dlg.store
             kind: dlg.kind
             board: dlg.board
+            thread: dlg.thread
+            replyTo: dlg.replyTo
             heading: dlg.heading
             notice: dlg.notice
             draftId: dlg.draftId

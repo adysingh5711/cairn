@@ -760,7 +760,8 @@ impl Forum {
             .entries()
             .iter()
             .map(|e| {
-                let kind = serde_json::from_str::<Value>(&e.meta).ok().and_then(|m| m["k"].as_str().map(String::from));
+                let meta = serde_json::from_str::<Value>(&e.meta).unwrap_or(Value::Null);
+                let kind = meta["k"].as_str().map(String::from);
                 let (reason, retry_at, refused) = match &e.state {
                     State::Failed { reason, retry_at, refused } => (Some(reason.clone()), *retry_at, *refused),
                     _ => (None, None, false),
@@ -768,6 +769,7 @@ impl Forum {
                 json!({
                     "key": e.key, "kind": kind, "state": state_name(&e.state), "title": e.title, "text": e.text,
                     "attempts": e.attempts, "error": reason, "retry_at": retry_at, "refused": refused,
+                    "board": meta["b"], "thread": meta["t"], "parent": meta["p"],
                     "id": e.id.as_ref().map(|i| hex(i)), "created": e.created,
                 })
             })
@@ -981,7 +983,9 @@ pub(crate) mod tests {
         assert_eq!(t["replies"][0]["post"]["text"], "kept");
         assert_eq!(j(c.drafts_list())["drafts"][0]["text"], "half written");
         assert_eq!(j(c.drafts_list())["drafts"][0]["title"], "A title");
-        assert_eq!(j(c.outbox_list())["entries"].as_array().unwrap().len(), 3);
+        let ob = j(c.outbox_list());
+        assert_eq!(ob["entries"].as_array().unwrap().len(), 3);
+        assert!(ob["entries"].as_array().unwrap().iter().any(|e| e["kind"] == "reply" && e["thread"] == thread && e["board"] == board));
         // Still able to post (the account and the clock came back).
         j(c.reply_create(acct, board, thread.clone(), String::new(), "again".into(), who("uid", "", false), String::new()));
         settle(&mut c);

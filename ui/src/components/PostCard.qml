@@ -100,7 +100,7 @@ Rectangle {
             FrameButton { text: "Reply"; kind: "ghost"; onClicked: card.reply() }
             FrameButton { visible: card.mine && !card.anonymous; text: "Edit"; kind: "ghost"; onClicked: card.edit() }
             FrameButton { visible: card.mine && !card.anonymous; text: "Retract"; kind: "ghost"; onClicked: card.retract() }
-            FrameButton { visible: !card.mine; text: "Mute"; kind: "ghost"; onClicked: card.mute() }
+            FrameButton { visible: !card.mine && !!(card.post.author && card.post.author.key); text: "Mute"; kind: "ghost"; onClicked: card.mute() }
             Item { Layout.fillWidth: true }
         }
     }
