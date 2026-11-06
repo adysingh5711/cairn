@@ -11,6 +11,7 @@ Item {
     property var reply: ({})
     property var parentAuthor: null
     property string parentText: ""
+    property var entry: null                      // the reply's outbox entry, when it has one
     signal replyTo()
     signal edit()
     signal retract()
@@ -54,6 +55,7 @@ Item {
         x: row.level * row.step
         width: row.width - x
         post: row.reply.post || ({})
+        entry: row.entry
         contextLine: row.contextLine
         onReply: row.replyTo()
         onEdit: row.edit()

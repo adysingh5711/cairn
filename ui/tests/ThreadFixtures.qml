@@ -56,10 +56,10 @@ QtObject {
     // Refused, failed with a retry timer, then in progress and sent.
     function outbox() {
         return [
-            entry("o1", "reply", "failed", { refused: true, error: "text too long for this board", attempts: 1 }),
+            entry("o1", "reply", "failed", { id: "r7", refused: true, error: "text too long for this board", attempts: 1 }),
             entry("o2", "thread", "failed", { error: "offline", attempts: 3, retry_at: now + 40000, created: now - 20 * min }),
-            entry("o3", "reply", "mining", { created: now - 1 * min, text: "Preparing the proof of work for this one." }),
-            entry("o4", "reply", "queued", { created: now - 2 * min, text: "Queued behind the one before." }),
+            entry("o3", "reply", "mining", { id: "r3", created: now - 1 * min, text: "Preparing the proof of work for this one." }),
+            entry("o4", "reply", "queued", { id: "r8", created: now - 2 * min, text: "Queued behind the one before." }),
             entry("o5", "thread", "sending", { title: "Seed swap", text: "Anyone want to swap seeds?", created: now - 3 * min }),
             entry("o6", "edit", "sending", { text: "A corrected sentence.", created: now - 4 * min }),
             entry("o7", "reply", "sent", { created: now - 60 * min, text: "This one is on the network." }),

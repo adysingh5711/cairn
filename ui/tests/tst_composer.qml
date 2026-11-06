@@ -21,6 +21,7 @@ TestCase {
         function callModuleAsync(mod, method, args, cb) { calls.push({ method: method, args: args }); cb(reply) }
         function last(m) { for (var i = calls.length - 1; i >= 0; i--) if (calls[i].method === m) return calls[i]; return null }
     }
+    FakeCore { id: core }
     Component { id: storeC; QtObject { property var bridge: fake; property var accounts: [tc.acct]; property var drafts: null } }
     Component { id: composerC; Composer { width: 600; autofocus: false; board: "b1" } }
     Component { id: pickerC; ModePicker { width: 600; board: "b1" } }
@@ -77,9 +78,79 @@ TestCase {
 
     function test_notes_always_visible_and_honest() {
         var p = createTemporaryObject(pickerC, tc, { accounts: [acct], mode: "anonymous" })
-        var n = p.modes[2].note
-        verify(n.indexOf("cannot edit") > 0 && n.indexOf("network address") > 0)
+        var n = p.note
+        verify(n.indexOf("cannot be edited") > 0 && n.indexOf("network address") > 0 && n.indexOf("remembers that the post is yours") > 0)
         compare(p.modes[0].label, "As you"); compare(p.modes[1].label, "Under a name"); compare(p.modes[2].label, "Anonymous")
+    }
+
+    function test_every_note_key_in_plain_words() {
+        var cases = [
+            ["per_board", "uid", false, "uid_per_board", "Readers see a key that is new for this board. Your posts on other boards do not match it."],
+            ["per_thread", "uid", false, "uid_per_thread", "Readers see a key that is new for each thread. Your posts in other threads do not match it."],
+            ["never", "uid", false, "uid_never", "Readers see the same key on every board. Anyone can link all your posts."],
+            ["time:7", "uid", false, "uid_time", "Readers see a key that changes every 7 days. Posts made in the same period can be linked."],
+            ["per_board", "alias", false, "alias", "Readers see this name with no key. Anyone can post under the same name. Posts under one name on one board can be linked to each other."],
+            ["per_board", "alias", true, "alias_uid_per_board", "Readers see this name together with a key that is new for this board. Your posts on other boards do not match it."],
+            ["per_thread", "alias", true, "alias_uid_per_thread", "Readers see this name together with a key that is new for each thread. Your posts in other threads do not match it."],
+            ["never", "alias", true, "alias_uid_never", "Readers see this name together with the same key on every board. Anyone can link all your posts."],
+            ["time:1", "alias", true, "alias_uid_time", "Readers see this name together with a key that changes every 1 day. Posts made in the same period can be linked."],
+            ["never", "anonymous", false, "anonymous", "No name and no key. This post cannot be edited or retracted. Your network address can still be seen by the network. This device remembers that the post is yours so you can see it as yours; no one else can link it to you."]
+        ]
+        for (var i = 0; i < cases.length; i++) {
+            var c = cases[i]
+            core.accounts = [{ id: "3fa2c1d4e5f6aa11", name: "Personal", policy: c[0], epoch: 1 }]
+            var p = createTemporaryObject(pickerC, tc, { bridge: core, accounts: core.accounts, mode: c[1], aliasName: "Moss", showUid: c[2] })
+            compare(p.preview.note_key, c[3], c[3] + " from the core")
+            compare(p.noteKey, c[3])
+            compare(p.note, c[4], c[3])
+            compare(createTemporaryObject(pickerC, tc, { accounts: core.accounts, mode: c[1], aliasName: "Moss", showUid: c[2] }).note, c[4], c[3] + " without a core")
+        }
+    }
+
+    function test_preview_shows_the_key_for_this_board_not_the_account_id() {
+        core.accounts = [{ id: "3fa2c1d4e5f6aa11", name: "Personal", policy: "per_board", epoch: 1 }]
+        core.calls = []
+        var p = createTemporaryObject(pickerC, tc, { bridge: core, accounts: core.accounts })
+        var fp1 = p.fingerprint
+        verify(fp1.length === 12 && fp1 !== "3fa2c1d4e5f6")
+        compare(JSON.stringify(core.last("identity_preview").args), JSON.stringify(["3fa2c1d4e5f6aa11", "b1", "uid"]))
+        p.board = "b2"
+        verify(p.fingerprint !== fp1)                                  // a new key for this board
+        compare(core.last("identity_preview").args[1], "b2")
+        p.mode = "alias"; p.aliasName = "Mira"
+        compare(p.fingerprint, "")                                     // a name alone has no key
+        p.showUid = true
+        verify(p.fingerprint !== "")
+        compare(JSON.parse(core.last("identity_preview").args[2]).show_uid, true)
+        p.mode = "anonymous"
+        compare(p.fingerprint, "")
+        // never: the same key on every board
+        core.accounts = [{ id: "3fa2c1d4e5f6aa11", name: "Personal", policy: "never", epoch: 1 }]
+        p.accounts = core.accounts
+        p.mode = "uid"
+        var a = p.fingerprint
+        p.board = "b3"
+        compare(p.fingerprint, a)
+        compare(a, "3fa2c1d4e5f6")
+    }
+
+    function test_preview_follows_a_pick_of_account_and_ignores_stale_answers() {
+        core.accounts = [{ id: "3fa2c1d4e5f6aa11", name: "Personal", policy: "per_board", epoch: 1 }, { id: "77b0e9c4a1d2f300", name: "Work", policy: "per_thread", epoch: 1 }]
+        var p = createTemporaryObject(pickerC, tc, { bridge: core, accounts: core.accounts })
+        compare(p.noteKey, "uid_per_board")
+        p.accountId = "77b0e9c4a1d2f300"
+        compare(p.noteKey, "uid_per_thread")
+        compare(core.last("identity_preview").args[0], "77b0e9c4a1d2f300")
+        core.preview = { ok: false, error: { code: "not_found", message: "x" } }     // the core cannot say: no key is shown, the note stays true to the policy
+        p.accountId = "3fa2c1d4e5f6aa11"
+        compare(p.fingerprint, ""); compare(p.noteKey, "uid_per_board")
+        core.preview = null
+    }
+
+    function test_composer_passes_the_bridge_to_the_picker() {
+        var c = createTemporaryObject(composerC, tc, { store: storeC.createObject(tc, { bridge: core }) })
+        compare(c.picker.bridge, core)
+        verify(c.picker.fingerprint !== "")
     }
 
     function test_arrow_keys_move_mode() {

@@ -6,10 +6,12 @@ import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "../theme"
+import "../js/Core.js" as Core
 import "../js/Format.js" as F
 
 ColumnLayout {
     id: mp
+    property var bridge: null                    // the host bridge: the key readers will see comes from the core (identity_preview)
     property var accounts: []
     property string accountId: ""
     property string board: ""
@@ -27,14 +29,44 @@ ColumnLayout {
         : aliasBytes === 0 ? "Type a name to post under."
         : aliasBytes > maxAlias ? "The name is " + (aliasBytes - maxAlias) + " bytes over the " + maxAlias + " byte limit." : ""
     readonly property var modes: [
-        { id: "uid", label: "As you", stone: "uid",
-          note: "Signed by this account. People can see that your posts in this board come from the same key." },
-        { id: "alias", label: "Under a name", stone: "alias",
-          note: showUid ? "Your name is shown with your id, so people can link it to your other posts in this board."
-                        : "Your name is shown, not your id. Posts under the same name in this board can be linked to each other, not to your id." },
-        { id: "anonymous", label: "Anonymous", stone: "anon",
-          note: "No name and no id. Nobody can link this post to you or to your other posts. You cannot edit or retract it later. The node you connect through can still see your network address." }
+        { id: "uid", label: "As you", stone: "uid" },
+        { id: "alias", label: "Under a name", stone: "alias" },
+        { id: "anonymous", label: "Anonymous", stone: "anon" }
     ]
+    // What readers will see, from the core: {kind, label, fingerprint, rotates, note_key}. null while it is being asked or if it failed.
+    property var preview: null
+    property int asked: 0
+    readonly property string policy: account ? account.policy || "" : ""
+    // The note's key. The core's wins. Until it answers, the same key is worked out from the account's policy, so the note never lags or blanks.
+    readonly property string noteKey: preview && preview.note_key ? preview.note_key
+        : mode === "anonymous" ? "anonymous"
+        : (mode === "alias" && !showUid) ? "alias"
+        : (mode === "alias" ? "alias_uid_" : "uid_") + (F.timeDays(policy) >= 0 ? "time" : policy === "per_thread" ? "per_thread" : policy === "never" ? "never" : "per_board")
+    readonly property string note: noteText(noteKey)
+    readonly property string fingerprint: preview && preview.fingerprint ? preview.fingerprint : ""
+    function noteText(k) {
+        var days = F.timeDays(policy)
+        var key = k.indexOf("alias_uid_") === 0 ? k.slice(10) : k.indexOf("uid_") === 0 ? k.slice(4) : ""
+        var name = k.indexOf("alias_uid_") === 0 ? "Readers see this name together with " : "Readers see "
+        if (k === "anonymous") return "No name and no key. This post cannot be edited or retracted. Your network address can still be seen by the network. This device remembers that the post is yours so you can see it as yours; no one else can link it to you."
+        if (k === "alias") return "Readers see this name with no key. Anyone can post under the same name. Posts under one name on one board can be linked to each other."
+        if (key === "per_board") return name + "a key that is new for this board. Your posts on other boards do not match it."
+        if (key === "per_thread") return name + "a key that is new for each thread. Your posts in other threads do not match it."
+        if (key === "never") return name + "the same key on every board. Anyone can link all your posts."
+        if (key === "time") return name + "a key that changes every " + F.plural(days > 0 ? days : 1, "day") + ". Posts made in the same period can be linked."
+        return ""
+    }
+    // Ask the core again whenever the account, its policy, the board or the mode changes.
+    readonly property string previewKey: (account ? account.id + ":" + policy + ":" + (account.epoch || 0) : "") + "|" + board + "|" + mode + "|" + showUid
+    onPreviewKeyChanged: refresh()
+    function refresh() {
+        preview = null
+        if (!account || !bridge) return
+        var n = ++asked
+        Core.identityPreview(bridge, account.id, board, mode === "alias" ? { mode: "alias", name: "-", show_uid: showUid } : mode, function (r) {
+            if (n === asked && r && r.ok === true) preview = r
+        })
+    }
     readonly property int index: mode === "alias" ? 1 : mode === "anonymous" ? 2 : 0
     property bool restoring: false
 
@@ -48,7 +80,7 @@ ColumnLayout {
     function choose(i) { mode = modes[i].id; cards.itemAt(i).forceActiveFocus() }
     onWhoChanged: if (!restoring) { var m = Object.assign({}, lastModes); m[board] = who; lastModes = m }
     onBoardChanged: restore()
-    Component.onCompleted: restore()
+    Component.onCompleted: { restore(); refresh() }
 
     Text { text: "Post as"; color: Tokens.t.muted; font.pixelSize: Tokens.sizes.small }
     RowLayout {
@@ -67,7 +99,7 @@ ColumnLayout {
                 activeFocusOnTab: true
                 Accessible.role: Accessible.RadioButton
                 Accessible.name: modelData.label
-                Accessible.description: modelData.note
+                Accessible.description: on ? mp.note : ""
                 Accessible.checked: on
                 Accessible.onPressAction: mp.choose(index)
                 Keys.onPressed: function (e) {
@@ -110,7 +142,7 @@ ColumnLayout {
     }
     Text {
         Layout.fillWidth: true
-        text: mp.modes[mp.index].note
+        text: mp.note
         color: Tokens.t.muted
         font.pixelSize: Tokens.sizes.small
         lineHeight: 1.3
@@ -118,9 +150,17 @@ ColumnLayout {
         Accessible.role: Accessible.StaticText
         Accessible.name: "Privacy note: " + text
     }
-    IdentityBadge {
-        visible: mp.mode === "uid" && mp.account !== null
-        author: mp.account ? { kind: "uid", fingerprint: mp.account.id, label: "uid " + mp.account.id } : null
+    RowLayout {
+        visible: mp.fingerprint !== ""
+        spacing: Tokens.space.sm
+        Text { text: "Key readers see"; color: Tokens.t.muted; font.pixelSize: Tokens.sizes.small }
+        Text {
+            text: mp.fingerprint
+            color: Tokens.t.fg
+            font.family: Tokens.mono
+            font.pixelSize: Tokens.sizes.small
+            Accessible.name: "Public key " + text
+        }
     }
     ColumnLayout {
         visible: mp.mode === "alias"

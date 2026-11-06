@@ -63,8 +63,15 @@ function hiddenReason(p) {
 }
 function canReveal(p) { return !!p && !p.retracted }
 // Chip info for a post/thread state: in flight or failed. Sent and null show no chip (Outbox keeps the Sent entry).
-function pendingInfo(st) { return st === "sent" ? null : outboxState(st) }
+// st is a state string, or the outbox entry of the post (it knows "refused", so the thread says the same word as the Outbox).
+function pendingInfo(st) { return (typeof st === "string" ? st : st && st.state) === "sent" ? null : outboxState(st) }
 function inFlight(st) { return st === "mining" || st === "queued" || st === "sending" }
+// A post that has not gone out (or was turned away): the network has no such post, so edit and retract must not ask for it.
+function unsent(st) { return inFlight(st) || st === "failed" }
+// The outbox entry whose post id is `id`, or null.
+function entryFor(list, id) { return id && list ? (list.find(function (e) { return e.id === id }) || null) : null }
+// An unsent post goes back to a draft in the Outbox: only threads and replies that are still mining or failed (as OutboxRow).
+function draftable(e) { return !!e && (e.state === "failed" || e.state === "mining") && (e.kind === "thread" || e.kind === "reply") }
 
 // Bytes of a string as UTF-8: the core caps text, title and alias in bytes, not characters.
 function utf8len(s) {
@@ -103,7 +110,7 @@ function outboxState(e) {
     if (st === "queued") return { label: "Queued", icon: "clock", hue: "lapis" }
     if (st === "sending") return { label: "Sending", icon: "send", hue: "lapis" }
     if (st === "sent") return { label: "Sent", icon: "check", hue: "ok" }
-    if (st === "failed") return e.refused ? { label: "Refused", icon: "x", hue: "danger" } : { label: "Failed", icon: "warn", hue: "danger" }
+    if (st === "failed") return e && e.refused ? { label: "Refused", icon: "x", hue: "danger" } : { label: "Failed", icon: "warn", hue: "danger" }
     return null
 }
 // The core's send error in plain words (free text from Delivery or the core; unknown ones show as they are).

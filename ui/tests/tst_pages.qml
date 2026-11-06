@@ -153,6 +153,20 @@ TestCase {
         compare(m.stack.currentItem.rows[0].name, "Garden")
     }
 
+    function test_new_board_dialog_says_who_signs_the_board() {
+        var m = make()
+        var d = m.stack.currentItem.dialog
+        fake.calls = []
+        d.open()
+        tryVerify(function () { return d.opened })
+        compare(JSON.stringify(fake.last("identity_preview").args), JSON.stringify(["3fa2c1d4e5f6aa11", "", "uid"]))
+        verify(d.fingerprint.length === 12)
+        var t = ""
+        ;(function walk(o) { for (var i = 0; i < o.children.length; i++) { var c = o.children[i]; if (c.text && c.text.indexOf("signed with a key") >= 0) t = c.text; walk(c) } })(d.contentItem)
+        verify(t.indexOf("(" + d.fingerprint + ")") > 0 && t.indexOf("public") > 0 && t.indexOf("moderator") > 0)
+        d.close()
+    }
+
     function test_mined_board_is_listed_once() {
         var m = make()
         // Found in the first real run: the core lists the board while its outbox entry is still unsent.

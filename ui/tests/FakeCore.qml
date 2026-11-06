@@ -19,11 +19,29 @@ QtObject {
     property string backupPassword: "correct horse"   // the password backup_import accepts
     property var mutes: []                     // mutes_list rows {key, fingerprint, label}
     property var prefs: ({ theme: "system", reduce_motion: false, last_modes: ({}), rail_collapsed: false })
-    property var preview: null                 // identity_preview answer; null: a per-board uid key
+    property var preview: null                 // identity_preview answer; null: worked out from the account policy (previewFor)
     property string rev: "2"
     property var dirty: ["boards", "accounts", "outbox", "network", "drafts", "board:*", "thread:*"]
 
     function callModule() { return "" }
+    // identity_preview as the core answers it: the key follows the account policy (a new one per board or thread, the same one for never),
+    // anonymous and a name alone have no key. The fake key is made from the account and the board, so different boards show different keys.
+    function previewFor(args) {
+        if (preview) return preview
+        var a = accounts.filter(function (x) { return x.id === args[0] })[0] || accounts[0]
+        var w = args[2]
+        try { w = JSON.parse(w) } catch (e) { w = { mode: w } }
+        if (w.mode === "anonymous") return { ok: true, kind: "anonymous", label: "Anonymous", fingerprint: null, rotates: null, note_key: "anonymous" }
+        if (w.mode === "alias" && !w.show_uid) return { ok: true, kind: "alias", label: w.name || "", fingerprint: null, rotates: null, note_key: "alias" }
+        var p = a.policy || "per_board", rot = p.indexOf("time:") === 0 ? "time" : p
+        var scope = rot === "never" ? "" : String(args[1] || "0")
+        var hex = ""
+        for (var i = 0; i < scope.length; i++) hex += scope.charCodeAt(i).toString(16)
+        var fp = (hex + a.id).slice(0, 12)
+        var alias = w.mode === "alias"
+        return { ok: true, kind: alias ? "alias" : "uid", label: alias ? (w.name || "") + " (" + fp + ")" : "uid " + fp, fingerprint: fp, rotates: rot,
+                 note_key: (alias ? "alias_uid_" : "uid_") + rot }
+    }
     function last(m) { for (var i = calls.length - 1; i >= 0; i--) if (calls[i].method === m) return calls[i]; return null }
     function callModuleAsync(mod, method, args, cb) {
         calls.push({ method: method, args: args })
@@ -36,8 +54,7 @@ QtObject {
         else if (method === "mutes_list") r.mutes = mutes
         else if (method === "prefs_get") r.prefs = prefs
         else if (method === "prefs_set") { prefs = Object.assign({}, prefs, JSON.parse(args[0])); r.prefs = prefs }
-        else if (method === "identity_preview") r = preview || { ok: true, kind: args[2] === "anonymous" ? "anonymous" : "uid", label: args[2] === "anonymous" ? "Anonymous" : "uid 9f3a61c0b2d4",
-            fingerprint: args[2] === "anonymous" ? null : "9f3a61c0b2d4", rotates: args[2] === "anonymous" ? null : "per_board", note_key: args[2] === "anonymous" ? "anonymous" : "uid_per_board" }
+        else if (method === "identity_preview") r = previewFor(args)
         else if (method === "network_status") { if (net === null) r = { ok: false, error: { code: "offline", message: "no network" } }; else r = Object.assign({ ok: true }, net) }
         else if (method === "board_view") { r.board = boardInfo; r.threads = threads }
         else if (method === "thread_view") r = threadData ? Object.assign({ ok: true }, threadData) : { ok: false, error: { code: "not_found", message: "no such thread" } }

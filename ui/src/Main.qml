@@ -257,7 +257,7 @@ Item {
     }
     Component { id: boardsC; BoardsPage { store: root.store; onOpened: function (id, name) { root.openBoard(id, name) } } }
     Component { id: boardC; BoardPage { store: root.store; onBack: root.up(); onOpened: function (id, title) { root.openThread(id, title) } } }
-    Component { id: threadC; ThreadPage { store: root.store; onBack: root.up() } }
+    Component { id: threadC; ThreadPage { store: root.store; onBack: root.up(); onEditUnsent: function (e) { root.go("outbox"); (stack.currentItem as OutboxPage).edit(e) } } }
     Component { id: outboxC; OutboxPage { store: root.store } }
     Component { id: accountsC; AccountsPage { store: root.store } }
     Component { id: networkC; NetworkPage { store: root.store } }

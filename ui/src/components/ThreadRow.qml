@@ -10,13 +10,14 @@ import "../js/Format.js" as F
 Rectangle {
     id: row
     property var thread: ({})
+    property var entry: null                      // the thread's outbox entry, when it has one (it tells Refused from Failed)
     property bool revealed: false
     property real now: Date.now()
     signal opened()
 
     readonly property string reason: F.hiddenReason(thread)
     readonly property bool collapsed: reason !== "" && !revealed
-    readonly property var pending: F.pendingInfo(thread.state)
+    readonly property var pending: F.pendingInfo(entry && entry.state === thread.state ? entry : thread.state)
     readonly property int replies: thread.replies || 0
 
     implicitHeight: collapsed ? mutedRow.implicitHeight + 2 * Tokens.space.sm : body.implicitHeight + 2 * Tokens.space.lg
@@ -87,7 +88,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: Tokens.space.sm
-            IdentityBadge { author: row.thread.author }
+            IdentityBadge { author: row.thread.author; mine: !!row.thread.mine }
             Text {
                 text: "·  " + F.ago(row.thread.created_ms || row.now, row.now) + (row.replies > 0 ? "  ·  last reply " + F.age(row.thread.last_ms, row.now) : "")
                 color: Tokens.t.ph
@@ -95,7 +96,7 @@ Rectangle {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
-            Text { visible: !!row.thread.mine; text: "You"; color: Tokens.t.accent; font.pixelSize: Tokens.sizes.cap; font.weight: Font.Medium }
+            Text { visible: !!row.thread.mine && F.authorMode(row.thread.author) !== "anonymous"; text: "You"; color: Tokens.t.accent; font.pixelSize: Tokens.sizes.cap; font.weight: Font.Medium }
             StoneSettle { visible: F.inFlight(row.thread.state); Layout.alignment: Qt.AlignVCenter }
             StatusChip { info: row.pending }
         }

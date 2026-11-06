@@ -45,6 +45,11 @@ TestCase {
         compare(F.outboxState({ state: "failed", refused: true }).label, "Refused")
         compare(F.outboxState("mining").hue, "lapis")
         compare(F.outboxState("nonsense"), null)
+        compare(F.pendingInfo({ state: "failed", refused: true }).label, "Refused")
+        compare(F.pendingInfo("failed").label, "Failed")
+        verify(F.unsent("failed") && F.unsent("mining") && !F.unsent("sent") && !F.unsent(null))
+        compare(F.entryFor([{ id: "a", key: "k" }], "a").key, "k"); compare(F.entryFor([], "a"), null); compare(F.entryFor(null, "a"), null)
+        verify(F.draftable({ state: "failed", kind: "reply" }) && !F.draftable({ state: "sending", kind: "reply" }) && !F.draftable({ state: "failed", kind: "board" }))
         compare(F.errorText({ ok: false, error: { code: "invalid", message: "title empty" } }), "Check what you typed: title empty")
         compare(F.errorText({ ok: true }), "")
     }

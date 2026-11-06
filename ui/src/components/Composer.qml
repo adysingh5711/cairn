@@ -142,6 +142,7 @@ ColumnLayout {
     ModePicker {
         id: picker
         Layout.fillWidth: true
+        bridge: cp.bridge()
         accounts: cp.store && cp.store.accounts ? cp.store.accounts : []
         board: cp.board
     }

@@ -19,6 +19,17 @@ Popup {
     property alias accountSelect: acct
     readonly property var accounts: store && store.accounts ? store.accounts : []
     readonly property string blocker: accounts.length === 0 ? "Create an account first." : name.trim() === "" ? "Give the board a name." : ""
+    // The key that signs the board, from the core (identity_preview for a new board); "" until it answers.
+    property string fingerprint: ""
+    readonly property string creator: accounts.length === 0 ? "" : acct.accountId !== "" ? acct.accountId : accounts[0].id
+    property int asked: 0
+    onCreatorChanged: refresh()
+    function refresh() {
+        fingerprint = ""
+        if (creator === "" || !store) return
+        var n = ++asked
+        Core.identityPreview(store.bridge, creator, "", "uid", function (r) { if (n === asked && r && r.ok === true && r.fingerprint) fingerprint = r.fingerprint })
+    }
     signal created(var result)
 
     parent: Overlay.overlay
@@ -28,7 +39,7 @@ Popup {
     padding: Tokens.space.xl
     width: Math.min(480, (parent ? parent.width : 480) - 2 * Tokens.space.xl)
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
-    onOpened: nameField.forceActiveFocus()
+    onOpened: { nameField.forceActiveFocus(); refresh() }
     onClosed: error = ""
 
     function submit() {
@@ -78,6 +89,16 @@ Popup {
             Layout.fillWidth: true
             accounts: dlg.accounts
             onPicked: function (id) { accountId = id }
+        }
+        Text {
+            Layout.fillWidth: true
+            text: "The board is signed with a key" + (dlg.fingerprint !== "" ? " (" + dlg.fingerprint + ")" : "") + ". Boards are public, so anyone can see that key. As the creator you are a moderator of this board."
+            color: Tokens.t.muted
+            font.pixelSize: Tokens.sizes.small
+            lineHeight: 1.3
+            wrapMode: Text.Wrap
+            Accessible.role: Accessible.StaticText
+            Accessible.name: "Privacy note: " + text
         }
         Banner { visible: dlg.error !== ""; Layout.fillWidth: true; kind: "danger"; text: dlg.error }
         RowLayout {

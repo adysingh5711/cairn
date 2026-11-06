@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../components"
 import "../theme"
+import "../js/Format.js" as F
 
 Item {
     id: pg
@@ -97,6 +98,7 @@ Item {
                 required property var modelData
                 width: list.width
                 thread: modelData
+                entry: F.entryFor(pg.store.outbox, modelData.id)
                 onOpened: pg.opened(modelData.id, modelData.title)
             }
         }

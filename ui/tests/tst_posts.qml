@@ -2,6 +2,7 @@
 import QtQuick
 import QtTest
 import "../src/components"
+import "../src/js/Format.js" as F
 
 TestCase {
     name: "posts"
@@ -105,6 +106,47 @@ TestCase {
         compare(buttons(c), ["Reply"])
         compare(c.Accessible.name.indexOf(", yours") > 0, true)
     }
+    function test_anonymous_mine_is_not_just_you() {
+        var b = createTemporaryObject(badgeC, this, { author: anon, mine: true })
+        compare(b.who, "Anonymous (yours on this device)")
+        compare(b.Accessible.name, "Anonymous (yours on this device)")
+        b.mine = false
+        compare(b.who, "Anonymous")
+        var c = createTemporaryObject(postC, this, { post: post(anon, { mine: true }) })
+        verify(c.Accessible.name.indexOf("Post by Anonymous,") === 0 && c.Accessible.name.indexOf("yours on this device") > 0)
+        var t = createTemporaryObject(threadC, this, { thread: thread({ author: anon, mine: true }) })
+        verify(t.Accessible.name.indexOf("You") < 0)
+    }
+    function test_refused_says_refused_everywhere() {
+        var refused = { key: "o1", id: "p", kind: "reply", state: "failed", refused: true }
+        var c = createTemporaryObject(postC, this, { post: post(uid, { mine: true, state: "failed" }), entry: refused })
+        compare(c.pending.label, "Refused")
+        c.entry = { key: "o1", id: "p", kind: "reply", state: "failed", refused: false }
+        compare(c.pending.label, "Failed")
+        c.entry = null
+        compare(c.pending.label, "Failed")
+        var t = createTemporaryObject(threadC, this, { thread: thread({ state: "failed", mine: true }), entry: refused })
+        compare(t.pending.label, "Refused")
+        compare(F.pendingInfo(refused).label, F.outboxState(refused).label)
+        compare(F.pendingInfo({ state: "sent" }), null)
+    }
+    function test_unsent_posts_hide_retract_and_reply_and_edit_only_drafts() {
+        var states = ["mining", "queued", "sending", "failed"]
+        for (var i = 0; i < states.length; i++) {
+            var c = createTemporaryObject(postC, this, { post: post(aliasUid, { mine: true, state: states[i] }) })
+            compare(buttons(c), [], states[i] + " without an outbox entry")
+        }
+        var e = { key: "o1", id: "p", kind: "reply", state: "failed", refused: true }
+        c = createTemporaryObject(postC, this, { post: post(aliasUid, { mine: true, state: "failed" }), entry: e })
+        compare(buttons(c), ["Edit"])
+        c.entry = { key: "o1", id: "p", kind: "reply", state: "queued" }          // queued has no draft to open
+        c.post = post(aliasUid, { mine: true, state: "queued" })
+        compare(buttons(c), [])
+        c = createTemporaryObject(postC, this, { post: post(anon, { mine: true, state: "mining" }), entry: { key: "o2", id: "p", kind: "thread", state: "mining" } })
+        compare(buttons(c), ["Edit"])
+        c.post = post(aliasUid, { mine: true, state: "sent" })
+        compare(buttons(c), ["Reply", "Edit", "Retract"])
+    }
     function test_post_card_pending_edited_and_reply_key() {
         var c = createTemporaryObject(postC, this, { post: post(aliasUid, { mine: true, state: "mining", edited: true }) })
         compare(c.pending.label, "Preparing")
@@ -113,6 +155,9 @@ TestCase {
         var n = 0
         c.reply.connect(function () { n++ })
         c.forceActiveFocus()
+        keyClick(Qt.Key_R)
+        compare(n, 0)                               // it has not gone out: no reply to it yet
+        c.post = post(aliasUid, { mine: true, state: "sent" })
         keyClick(Qt.Key_R)
         compare(n, 1)
     }

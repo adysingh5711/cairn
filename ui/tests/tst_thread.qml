@@ -29,6 +29,12 @@ TestCase {
         fake.threadData = fx.sample()
         fake.dirty = ["boards", "accounts", "outbox", "network", "drafts", "board:*", "thread:*"]
     }
+    // The sample thread with r3 (mine, Mira with key) already on the network, so Edit and Retract go to the core.
+    function sentSample() {
+        var d = fx.sample()
+        d.replies[2].post.state = "sent"
+        return d
+    }
     // Opens the thread the way a user does: Boards, the board, then a row.
     function open() {
         var m = createTemporaryObject(mainC, tc, { host: fake })
@@ -146,6 +152,7 @@ TestCase {
     }
 
     function test_retract_asks_first_and_tries_each_account() {
+        fake.threadData = sentSample()
         var m = open()
         var pg = m.stack.currentItem
         fake.actionReply = function (method, args) {
@@ -165,15 +172,17 @@ TestCase {
     }
 
     function test_retract_error_is_shown() {
+        fake.threadData = sentSample()
         var m = open()
         var pg = m.stack.currentItem
         fake.actionReply = { ok: false, error: { code: "busy", message: "" } }
-        pg.askRetract(fx.sample().replies[2].post)
+        pg.askRetract(sentSample().replies[2].post)
         pg.doRetract()
         verify(pg.error.indexOf("busy") > 0)
     }
 
     function test_edit_buttons_only_on_own_non_anonymous_posts() {
+        fake.threadData = sentSample()
         var m = open()
         var mine = buttons(row(m, 2).card)             // r3: mine, Mira with key
         verify(mine.indexOf("Edit") >= 0 && mine.indexOf("Retract") >= 0); verify(mine.indexOf("Mute") < 0)
@@ -191,7 +200,34 @@ TestCase {
         verify(rootButtons.indexOf("Edit") >= 0 && rootButtons.indexOf("Retract") >= 0)
     }
 
+    function test_unsent_posts_never_reach_the_core_and_edit_goes_to_the_outbox() {
+        fake.outbox = fx.outbox()
+        var m = open()
+        var pg = m.stack.currentItem
+        var mining = fx.sample().replies[2].post, refused = fx.sample().replies[6].post, sending = fx.sample().replies[7].post
+        // r3 is still preparing, r7 was refused, r8 is sending: no Retract, no Reply
+        for (var i = 0; i < 3; i++) {
+            var b = buttons(row(m, [2, 6, 7][i]).card)
+            verify(b.indexOf("Retract") < 0 && b.indexOf("Reply") < 0, "row " + [2, 6, 7][i] + ": " + b)
+        }
+        compare(row(m, 6).card.pending.label, "Refused")             // the same word as the Outbox
+        verify(buttons(row(m, 2).card).indexOf("Edit") >= 0)
+        verify(buttons(row(m, 7).card).indexOf("Edit") < 0)          // sending: no draft to open yet
+        fake.calls = []
+        pg.askRetract(mining); pg.askRetract(refused)
+        pg.openReply(refused)
+        verify(!pg.retractDialog.opened && !pg.replyDialog.opened)
+        pg.askEdit(sending)
+        compare(fake.calls.length, 0)
+        // Edit on a refused reply: the Outbox opens its draft through outbox_edit, never the core edit
+        row(m, 6).card.edit()
+        compare(m.page, "outbox")
+        compare(fake.last("edit"), null)
+        compare(fake.last("outbox_edit").args[0], "o1")
+    }
+
     function test_edit_saves_through_core() {
+        fake.threadData = sentSample()
         var m = open()
         var pg = m.stack.currentItem
         row(m, 2).card.edit()
@@ -207,6 +243,7 @@ TestCase {
     }
 
     function test_edit_failure_keeps_text_in_dialog() {
+        fake.threadData = sentSample()
         var m = open()
         var pg = m.stack.currentItem
         fake.actionReply = { ok: false, error: { code: "invalid", message: "text too long" } }

@@ -112,7 +112,7 @@ Window {
                         if (k === "offline") core.net = { link: "Ready", connection: "Disconnected", counters: { received_store: 0 } }
                         if (k.indexOf("thread") === 0) core.threadData = k === "threadMine" ? fx.sample({ mine: true, author: fx.aliasUid })
                             : k === "threadEmpty" ? Object.assign(fx.sample(), { replies: [] }) : k === "threadError" ? null : fx.sample()
-                        if (k.indexOf("outbox") === 0) core.outbox = k === "outboxEmpty" ? [] : fx.outbox()
+                        if (k.indexOf("outbox") === 0 || k.indexOf("thread") === 0) core.outbox = k === "outboxEmpty" ? [] : fx.outbox()
                         if (k.indexOf("ob") === 0) core.accounts = []
                         if (k.indexOf("net") === 0) core.net = k === "netBad" ? Object.assign({}, win.netFull, { connection: "Disconnected", send_error: "no relay answered",
                             store_error: "no storage peer answered in 10 s" }) : win.netFull

@@ -1,6 +1,7 @@
 // One post (spec 6 Thread). post = thread_view post {id, author, ms, text, edited, retracted, mod_hidden, muted, state, mine}.
 // Collapsed variants: "Retracted by the author", "Hidden by a moderator", "You muted this author" ([Show] unless retracted).
-// Edit and Retract only when it is mine and not anonymous (an anonymous key is gone). contextLine is a muted note above the text (ReplyRow).
+// Edit and Retract only when it is mine and not anonymous (an anonymous key is gone). A post that has not gone out has no
+// Retract and no Reply (the network does not know it); its Edit goes back to the draft in the Outbox (`entry` is its outbox entry). contextLine is a muted note above the text (ReplyRow).
 // Press R on the focused card to reply.
 import QtQuick
 import QtQuick.Layouts
@@ -11,6 +12,7 @@ Rectangle {
     id: card
     property var post: ({})
     property string contextLine: ""
+    property var entry: null                      // the post's outbox entry, when it has one
     property bool revealed: false
     property real now: Date.now()
     signal reply()
@@ -22,7 +24,8 @@ Rectangle {
     readonly property bool collapsed: reason !== "" && !revealed
     readonly property bool mine: !!post.mine
     readonly property bool anonymous: F.authorMode(post.author) === "anonymous"
-    readonly property var pending: F.pendingInfo(post.state)
+    readonly property bool unsent: F.unsent(post.state)
+    readonly property var pending: F.pendingInfo(entry && entry.state === post.state ? entry : post.state)
     readonly property string when: F.ago(post.ms || now, now) + (post.edited ? " · edited" : "")
 
     implicitHeight: collapsed ? mutedRow.implicitHeight + 2 * Tokens.space.sm : body.implicitHeight + 2 * Tokens.space.lg
@@ -32,10 +35,10 @@ Rectangle {
     border.color: Tokens.t.bd
 
     activeFocusOnTab: true
-    Keys.onPressed: function (e) { if (!collapsed && e.key === Qt.Key_R) { card.reply(); e.accepted = true } }
+    Keys.onPressed: function (e) { if (!collapsed && !unsent && e.key === Qt.Key_R) { card.reply(); e.accepted = true } }
     Accessible.role: Accessible.ListItem
     Accessible.name: collapsed ? reason
-        : "Post by " + F.authorLabel(post.author) + ", " + when + (mine ? ", yours" : "") + (pending ? ", " + pending.label : "")
+        : "Post by " + (mine && anonymous ? "Anonymous" : F.authorLabel(post.author)) + ", " + when + (mine ? (anonymous ? ", yours on this device" : ", yours") : "") + (pending ? ", " + pending.label : "")
     Accessible.description: F.clip(post.text, 140)
 
     RowLayout {
@@ -55,7 +58,7 @@ Rectangle {
         RowLayout {
             Layout.fillWidth: true
             spacing: Tokens.space.sm
-            IdentityBadge { author: card.post.author }
+            IdentityBadge { author: card.post.author; mine: card.mine }
             Text {
                 text: "·  " + card.when
                 color: Tokens.t.ph
@@ -63,7 +66,7 @@ Rectangle {
                 elide: Text.ElideRight
                 Layout.fillWidth: true
             }
-            Text { visible: card.mine; text: "You"; color: Tokens.t.accent; font.pixelSize: Tokens.sizes.cap; font.weight: Font.Medium }
+            Text { visible: card.mine && !card.anonymous; text: "You"; color: Tokens.t.accent; font.pixelSize: Tokens.sizes.cap; font.weight: Font.Medium }
             StoneSettle { visible: F.inFlight(card.post.state); Layout.alignment: Qt.AlignVCenter }
             StatusChip { info: card.pending }
         }
@@ -97,9 +100,9 @@ Rectangle {
             Layout.fillWidth: true
             Layout.topMargin: -Tokens.space.xs
             spacing: Tokens.space.xs
-            FrameButton { text: "Reply"; kind: "ghost"; onClicked: card.reply() }
-            FrameButton { visible: card.mine && !card.anonymous; text: "Edit"; kind: "ghost"; onClicked: card.edit() }
-            FrameButton { visible: card.mine && !card.anonymous; text: "Retract"; kind: "ghost"; onClicked: card.retract() }
+            FrameButton { visible: !card.unsent; text: "Reply"; kind: "ghost"; onClicked: card.reply() }
+            FrameButton { visible: card.unsent ? F.draftable(card.entry) : card.mine && !card.anonymous; text: "Edit"; kind: "ghost"; onClicked: card.edit() }
+            FrameButton { visible: card.mine && !card.anonymous && !card.unsent; text: "Retract"; kind: "ghost"; onClicked: card.retract() }
             FrameButton { visible: !card.mine && !!(card.post.author && card.post.author.key); text: "Mute"; kind: "ghost"; onClicked: card.mute() }
             Item { Layout.fillWidth: true }
         }

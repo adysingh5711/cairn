@@ -16,6 +16,7 @@ Item {
     id: pg
     required property var store
     signal back()
+    signal editUnsent(var entry)                 // Edit on a post that has not gone out: the Outbox opens its draft
 
     readonly property var view: store.thread
     readonly property var info: view ? view.thread : null
@@ -55,6 +56,7 @@ Item {
 
     // ---- actions ----
     function openReply(post) {
+        if (F.unsent(post.state)) return            // not on the network yet: nothing to reply to
         replyDlg.replyTo = post === rootPost ? "" : post.id
         replyDlg.heading = "Reply to " + F.authorLabel(post.author)
         if (store.drafts === null) waiting = true
@@ -71,12 +73,18 @@ Item {
         }
         step()
     }
-    function askEdit(post) { target = post; editor.begin(post.text || "") }
+    function entryFor(post) { return F.entryFor(store.outbox, post.id) }
+    // A post that never went out is not on the network: the core's edit would find nothing, so its draft is edited in the Outbox.
+    function askEdit(post) {
+        var e = entryFor(post)
+        if (F.unsent(post.state)) { if (F.draftable(e)) editUnsent(e); return }
+        target = post; editor.begin(post.text || "")
+    }
     function saveEdit(text) {
         asOwner(function (a, d) { Core.edit(store.bridge, a, view.board.id, target.id, text, d) },
                 function (err) { if (err === "") editor.close(); else editor.error = err })
     }
-    function askRetract(post) { target = post; confirm.open() }
+    function askRetract(post) { if (!F.unsent(post.state)) { target = post; confirm.open() } }
     function doRetract() {
         error = ""
         asOwner(function (a, d) { Core.retract(store.bridge, a, view.board.id, target.id, d) }, function (err) { pg.error = err })
@@ -145,6 +153,7 @@ Item {
                     PostCard {
                         Layout.fillWidth: true
                         post: pg.rootPost || ({})
+                        entry: pg.rootPost ? pg.entryFor(pg.rootPost) : null
                         onReply: pg.openReply(pg.rootPost)
                         onEdit: pg.askEdit(pg.rootPost)
                         onRetract: pg.askRetract(pg.rootPost)
@@ -188,6 +197,7 @@ Item {
                 readonly property var parentPost: pg.byId[reply.parent] || null
                 width: list.width
                 reply: JSON.parse(rjson)
+                entry: pg.entryFor(reply.post)
                 parentAuthor: parentPost ? parentPost.author : null
                 parentText: parentPost ? parentPost.text : ""
                 onReplyTo: pg.openReply(reply.post)

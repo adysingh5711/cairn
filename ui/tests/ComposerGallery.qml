@@ -15,10 +15,16 @@ Window {
 
     readonly property var accts: [{ id: "3fa2c1d4e5f6aa11", name: "Personal", policy: "per_board" },
                                   { id: "77b0e9c4a1d2f300", name: "Work", policy: "time:7" }]
+    readonly property var never: ({ id: "a1b2c3d4e5f60718", name: "Personal", policy: "never" })
+    readonly property var perThread: ({ id: "c0ffee0123456789", name: "Personal", policy: "per_thread" })
     readonly property var one: [accts[0]]
-    QtObject { id: two; property var accounts: win.accts; property var drafts: [] }
-    QtObject { id: single; property var accounts: win.one; property var drafts: [] }
-    QtObject { id: none; property var accounts: []; property var drafts: [] }
+    // The fake core answers identity_preview, so the key and the note under "Post as" are the real kind (policy -> note).
+    FakeCore { id: core; accounts: [win.accts[0], win.accts[1], win.never, win.perThread] }
+    QtObject { id: two; property var bridge: core; property var accounts: win.accts; property var drafts: [] }
+    QtObject { id: single; property var bridge: core; property var accounts: win.one; property var drafts: [] }
+    QtObject { id: none; property var bridge: core; property var accounts: []; property var drafts: [] }
+    QtObject { id: forever; property var bridge: core; property var accounts: [win.never]; property var drafts: [] }
+    QtObject { id: perThreadStore; property var bridge: core; property var accounts: [win.perThread]; property var drafts: [] }
     readonly property string bulk: "Das Schlüsselmaterial dreht sich pro Brett. ".repeat(150)
 
     Rectangle { anchors.fill: parent; color: Tokens.t.page }
@@ -65,6 +71,24 @@ Window {
             store: single; board: "b7"; draftId: "p1"; heading: "Edit and send again"
             notice: "This board refused the post: text too long for this board. Edit and send again."
             Component.onCompleted: { title = "Per-board keys"; text = "The text that came back from the Outbox." }
+        }
+        Composer {
+            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.alignment: Qt.AlignTop; autofocus: false
+            store: forever; board: "b9"; heading: "As you, one key everywhere"
+            Component.onCompleted: { title = "Same key on every board"; text = "Readers can link this to my other boards." }
+        }
+        Composer {
+            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.alignment: Qt.AlignTop; autofocus: false
+            store: perThreadStore; board: "b10"; heading: "As you, a key for each thread"
+            Component.onCompleted: { title = "New key per thread"; text = "Each thread gets its own key." }
+        }
+        Composer {
+            Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.alignment: Qt.AlignTop; autofocus: false
+            store: two; board: "b11"; heading: "A name with a key, key changes every 7 days"
+            Component.onCompleted: {
+                title = "Name and key"; text = "Mira, with a key that rotates."
+                picker.accountId = "77b0e9c4a1d2f300"; picker.mode = "alias"; picker.aliasName = "Mira"; picker.showUid = true
+            }
         }
         Composer {
             Layout.fillWidth: true; Layout.preferredWidth: 1; Layout.alignment: Qt.AlignTop; autofocus: false
