@@ -153,7 +153,7 @@ impl CairnCoreModule for Cairn {
     fn ping(&mut self) -> String {
         guard(|| {
             #[cfg(test)]
-            if tests::PANIC_IN_PING.load(std::sync::atomic::Ordering::SeqCst) {
+            if tests::PANIC_IN_PING.get() {
                 panic!("deliberate");
             }
             "pong".into()
@@ -357,15 +357,17 @@ pub extern "Rust" fn logos_module_install() {
 mod tests {
     use super::*;
 
-    pub(crate) static PANIC_IN_PING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    thread_local! {
+        // Per thread, so `ping_and_version` on another test thread never sees it.
+        pub(crate) static PANIC_IN_PING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
 
-    // One test: the flag is process-wide.
     #[test]
     fn a_panic_in_a_module_method_becomes_an_internal_error_reply() {
         let mut c = Cairn::default();
-        PANIC_IN_PING.store(true, std::sync::atomic::Ordering::SeqCst);
+        PANIC_IN_PING.set(true);
         let r = c.ping();
-        PANIC_IN_PING.store(false, std::sync::atomic::Ordering::SeqCst);
+        PANIC_IN_PING.set(false);
         let v: serde_json::Value = serde_json::from_str(&r).unwrap();
         assert_eq!((v["ok"].as_bool(), v["error"]["code"].as_str()), (Some(false), Some("internal")), "{r}");
         assert_eq!(c.ping(), "pong"); // the module goes on
