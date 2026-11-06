@@ -34,8 +34,13 @@ const MODULE: &str = "storage_module";
 const CALL: Duration = Duration::from_secs(10);
 /// `init` and `start` on a cold start.
 const START: Duration = Duration::from_secs(120);
-/// From the call to the `...Done` event.
+/// From the call to the `...Done` event, for an upload.
 const TRANSFER: Duration = Duration::from_secs(60);
+/// The same for a download. Seen on logos.dev: 16 to 78 s. A download cancelled at 60 s left a node with
+/// the manifest only (it then announces a blob it cannot serve), so the limit sits well above that.
+const DOWNLOAD: Duration = Duration::from_secs(120);
+/// A read from the own store (`local=true`) answers fast or not at all.
+const LOCAL: Duration = Duration::from_secs(20);
 const GRACE: Duration = Duration::from_secs(1);
 const CHUNK: u64 = 65536;
 const MAX_EVENTS: usize = 64;
@@ -343,8 +348,28 @@ impl Blobs {
         })
     }
 
+    /// One `downloadToUrl` into `path`, answered through `storageDownloadDone`. `local` reads the own
+    /// store only. A timeout cancels the session (`wait_or_cancel`).
+    fn fetch_to(p: &PluginProxy, ev: &Events, cid: &str, path: &Path, local: bool, limit: Duration) -> Result<(), String> {
+        ev.clear("download");
+        let sid = call(
+            p,
+            "downloadToUrl",
+            // the call itself can wait for a provider to be found (seen: > 10 s on a fresh node)
+            json!([cid, path.to_string_lossy(), local, CHUNK, false, true]),
+            limit,
+        )?;
+        let sid = sid.as_str().unwrap_or("");
+        let done = wait_or_cancel(p, ev, "download", if sid.is_empty() { cid } else { sid }, limit)?;
+        if done["success"].as_bool() == Some(false) {
+            return Err(format!("download {cid}: {}", done["error"].as_str().unwrap_or("failed")));
+        }
+        Ok(())
+    }
+
     /// Fetch `cid` into memory. With `want`, the sha256 of the bytes must match it (a snapshot pointer
-    /// carries it). The size is checked before the bytes are read.
+    /// carries it). The size is checked before the bytes are read. A checked download then makes sure
+    /// this node holds the data block (`hold`), so that it is a real provider.
     pub fn download(&self, cid: &str, want: Option<[u8; 32]>) -> Result<Vec<u8>, String> {
         let path = self.temp_dir()?.join(format!(
             "down-{}-{}",
@@ -352,18 +377,7 @@ impl Blobs {
             self.seq.fetch_add(1, Ordering::Relaxed)
         ));
         let r = self.with_node(|p, ev| {
-            ev.clear("download");
-            let sid = call(
-                p,
-                "downloadToUrl",
-                json!([cid, path.to_string_lossy(), false, CHUNK, false, true]),
-                TRANSFER, // the call itself can wait for a provider to be found (seen: > 10 s on a fresh node)
-            )?;
-            let sid = sid.as_str().unwrap_or("");
-            let done = wait_or_cancel(p, ev, "download", if sid.is_empty() { cid } else { sid }, TRANSFER)?;
-            if done["success"].as_bool() == Some(false) {
-                return Err(format!("download {cid}: {}", done["error"].as_str().unwrap_or("failed")));
-            }
+            Self::fetch_to(p, ev, cid, &path, false, DOWNLOAD)?;
             let len = std::fs::metadata(&path).map_err(|e| format!("download {cid}: {e}"))?.len();
             if len == 0 || len > MAX_BLOB as u64 {
                 return Err(format!("download {cid}: {len} bytes, must be 1..={MAX_BLOB}"));
@@ -374,7 +388,34 @@ impl Blobs {
         let bytes = r?;
         match want {
             Some(w) if sha256(&bytes) != w => Err(format!("download {cid}: sha256 mismatch")),
-            _ => Ok(bytes),
+            Some(_) => {
+                // The bytes are right whatever happens here, so a failure only means "not a provider".
+                if let Err(e) = self.hold(cid, &bytes) {
+                    eprintln!("store_blob: {cid} downloaded but not held: {e}");
+                }
+                Ok(bytes)
+            }
+            None => Ok(bytes),
+        }
+    }
+
+    /// Prove that this node holds the data block of `cid` (the bytes are checked): read it back with
+    /// `local=true`. `exists` and `getAdvertise` are not proof, they answer for the manifest alone. If the
+    /// read fails, upload the same bytes again (same file name, so the same CID).
+    /// ponytail: this is Storage 3.0.2 behaviour seen in docs/m0-findings.md. If the re-upload also fails,
+    /// the node is no provider and only the first uploader serves the blob.
+    fn hold(&self, cid: &str, bytes: &[u8]) -> Result<(), String> {
+        let path = self.temp_dir()?.join(format!("hold-{}", self.seq.fetch_add(1, Ordering::Relaxed)));
+        let r = self.with_node(|p, ev| Self::fetch_to(p, ev, cid, &path, true, LOCAL));
+        let _ = std::fs::remove_file(&path);
+        if r.is_ok() {
+            return Ok(());
+        }
+        let again = self.upload(bytes)?;
+        if again == cid {
+            Ok(())
+        } else {
+            Err(format!("re-upload gave CID {again}, not {cid}"))
         }
     }
 }
