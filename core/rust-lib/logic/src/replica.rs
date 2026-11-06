@@ -175,6 +175,16 @@ impl Replica {
         }
     }
 
+    /// Forget one held or parked event (a post the user discarded before it went out). Returns whether
+    /// there was one. Events that hang off it stay and park again after a reload.
+    pub fn remove(&mut self, id: &Id) -> bool {
+        self.pending.retain(|(_, i), _| i != id);
+        let Some(e) = self.events.remove(id) else { return false };
+        self.bytes -= e.bytes.len();
+        self.boards.remove(id);
+        true
+    }
+
     #[must_use]
     pub fn get(&self, id: &Id) -> Option<&Event> {
         self.events.get(id)

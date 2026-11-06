@@ -416,6 +416,24 @@ impl Outbox {
         Ok(())
     }
 
+    /// Throw an unsent entry away for good: `Failed` (refused or not), `Mining`, or `Sending` with no
+    /// answer past the resend window. Never `Sent`, and not `Queued` or a fresh `Sending` (those
+    /// are about to go out). Returns the entry so the caller can drop its local copy.
+    pub fn discard(&mut self, key: &str, now: u64) -> Result<Entry, Reject> {
+        let i = self.entries.iter().position(|e| e.key == key).ok_or(Reject::Unknown)?;
+        let ok = match self.entries[i].state {
+            State::Failed { .. } | State::Mining => true,
+            State::Sending { since } => now >= since + SENDING_TIMEOUT_MS,
+            State::Queued | State::Sent { .. } => false,
+        };
+        if !ok {
+            return Err(Reject::State);
+        }
+        let e = self.entries.remove(i);
+        self.log.push(Rec::EntryDel(e.key.clone()));
+        Ok(e)
+    }
+
     /// After a restart nothing is in flight: `Sending` goes back to `Queued` (one resend of the same
     /// bytes). `Mining` stays, for `to_mine`.
     fn recover(&mut self) {
@@ -622,6 +640,58 @@ mod tests {
         assert!(ob.entry("a").is_none());
         assert_eq!(ob.draft("a").unwrap().text, "hello");
         assert_eq!(ob.edit("a", 9), Err(Reject::Unknown));
+    }
+
+    #[test]
+    fn discard_drops_refused_failed_and_mining_but_never_sent_or_fresh_sending() {
+        let (mut ob, _) = queued();
+        ob.drain(0, 0, yes, |_, _| Err(SendError::Refused("no".into())));
+        let e = ob.discard("a", 1).unwrap();
+        assert_eq!(e.id.is_some(), true, "the caller learns the event id");
+        assert!(ob.entry("a").is_none() && ob.draft("a").is_none());
+        assert_eq!(ob.discard("a", 1), Err(Reject::Unknown));
+
+        let (mut ob, _) = queued();
+        ob.drain(0, 0, yes, |_, _| Err(SendError::Retry("offline".into())));
+        assert!(ob.discard("a", 1).is_ok(), "a failed one that would be retried");
+
+        let mut ob = Outbox::default();
+        ob.set_draft("m", "", "mining", "", 0).unwrap();
+        ob.submit("m", 0).unwrap();
+        assert!(ob.discard("m", 1).is_ok());
+        assert_eq!(ob.to_mine().count(), 0, "nothing left to mine");
+
+        let (mut ob, _) = queued();
+        assert_eq!(ob.discard("a", 1), Err(Reject::State), "queued is about to go out");
+        ob.drain(10, 0, yes, |_, _| Ok(()));
+        assert_eq!(ob.discard("a", 10 + SENDING_TIMEOUT_MS - 1), Err(Reject::State), "sending, inside the window");
+        assert!(ob.entry("a").is_some());
+        assert!(ob.discard("a", 10 + SENDING_TIMEOUT_MS).is_ok(), "sending, past the window");
+
+        let (mut ob, _) = queued();
+        ob.sent("a", 5).unwrap();
+        assert_eq!(ob.discard("a", u64::MAX / 2), Err(Reject::State), "sent stays");
+        assert!(ob.entry("a").is_some());
+    }
+
+    #[test]
+    fn a_discarded_entry_stays_gone_after_a_restart() {
+        let d = Dir::new("discard");
+        let (mut ob, mut j) = open(&d.0).unwrap();
+        for k in ["keep", "drop"] {
+            ob.set_draft(k, "", k, "", 0).unwrap();
+            ob.submit(k, 0).unwrap();
+            ob.mined(k, &ev(k)).unwrap();
+        }
+        ob.drain(1, 0, yes, |_, _| Err(SendError::Refused("no".into())));
+        j.commit(&mut ob).unwrap();
+        ob.discard("drop", 2).unwrap();
+        j.commit(&mut ob).unwrap();
+        drop((ob, j));
+        let (ob, _) = open(&d.0).unwrap();
+        assert!(ob.entry("drop").is_none());
+        assert!(ob.entry("keep").is_some());
+        assert_eq!(ob.drafts().count(), 0);
     }
 
     #[test]

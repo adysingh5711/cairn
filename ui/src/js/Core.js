@@ -44,10 +44,20 @@ function replyCreate(b, account, board, thread, parent, text, who, draftId, done
 function edit(b, account, board, target, text, done) { call(b, "edit", [account, board, target, text], done) }
 function retract(b, account, board, target, done) { call(b, "retract", [account, board, target], done) }
 function mute(b, key, done) { call(b, "mute", [key], done) }
+function unmute(b, key, done) { call(b, "unmute", [key], done) }
+function mutesList(b, done) { call(b, "mutes_list", [], done) }
+// `patch` is an object with any of {theme, reduce_motion, last_modes, rail_collapsed}; only those keys change.
+function prefsGet(b, done) { call(b, "prefs_get", [], done) }
+function prefsSet(b, patch, done) { call(b, "prefs_set", [JSON.stringify(patch)], done) }
+// `who` is a who object or "uid"|"alias"|"anonymous"; `board` may be "" for a new board.
+function identityPreview(b, account, board, who, done) {
+    call(b, "identity_preview", [account, board || "", typeof who === "string" ? who : JSON.stringify(who)], done)
+}
 function draftSave(b, key, title, text, done) { call(b, "draft_save", [key, title, text], done) }
 function draftsList(b, done) { call(b, "drafts_list", [], done) }
 function outboxList(b, done) { call(b, "outbox_list", [], done) }
 function outboxRetry(b, key, done) { call(b, "outbox_retry", [key], done) }
 function outboxEdit(b, key, done) { call(b, "outbox_edit", [key], done) }
+function outboxDiscard(b, key, done) { call(b, "outbox_discard", [key], done) }
 function networkStatus(b, done) { call(b, "network_status", [], done) }
 function changes(b, rev, done) { call(b, "changes", [String(rev || "")], done) }

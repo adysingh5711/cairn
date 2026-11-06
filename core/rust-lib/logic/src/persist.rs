@@ -76,6 +76,15 @@ impl Log {
     }
 }
 
+/// Rewrite `events.log` from what the replica holds (held and parked) and reopen it for appends.
+/// For a removed event: the log is append-only, so it would come back after a restart.
+pub fn rewrite(dir: &Path, r: &Replica) -> io::Result<Log> {
+    let path = dir.join(LOG);
+    let buf: Vec<u8> = r.iter().chain(r.parked()).flat_map(|e| [&(e.bytes.len() as u32).to_le_bytes()[..], &e.bytes].concat()).collect();
+    write_atomic(&path, &buf)?;
+    Ok(Log { file: OpenOptions::new().append(true).open(path)? })
+}
+
 pub fn save_local(dir: &Path, local: &Local) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     write_atomic(&dir.join(LOCAL), &serde_json::to_vec(local).map_err(io::Error::other)?)
@@ -206,6 +215,20 @@ mod tests {
         let mut r = replica();
         open(&d.0, NOW, &mut r).unwrap();
         assert_eq!(r.len(), 4);
+    }
+
+    #[test]
+    fn a_removed_event_stays_gone_after_a_rewrite_and_reload() {
+        let d = Dir::new("rewrite");
+        let evs = events();
+        let mut r = write_all(&d.0, &evs[..3]);
+        assert!(r.remove(&evs[2].id) && !r.remove(&evs[2].id));
+        let mut log = rewrite(&d.0, &r).unwrap();
+        log.append(&evs[3].bytes).unwrap(); // the reopened log takes appends
+        let mut after = replica();
+        open(&d.0, NOW, &mut after).unwrap();
+        assert_eq!(after.len(), 3);
+        assert!(after.get(&evs[2].id).is_none() && after.get(&evs[3].id).is_some());
     }
 
     #[test]

@@ -60,6 +60,21 @@ pub trait CairnCoreModule: Send + 'static {
     fn retract(&mut self, account: String, board: String, target: String) -> String;
     /// Hides every post of this author key (64 hex, from a post's `author.key`). Local only.
     fn mute(&mut self, key: String) -> String;
+    /// Takes a key off the local mute list (not an error if it was not there). Views change: see `changes`.
+    fn unmute(&mut self, key: String) -> String;
+    /// `{"ok":true,"mutes":[{key,fingerprint,label}]}`: `label` is `uid ab12..` or `Name (ab12..)` when a post of the key shows a name.
+    fn mutes_list(&mut self) -> String;
+    /// `{"ok":true,"prefs":{theme,reduce_motion,last_modes,rail_collapsed}}`. `theme`: `dark`, `light` or `system`
+    /// (the default); `last_modes` maps a board id to `uid`, `alias` or `anonymous`. Kept in `prefs.json`.
+    fn prefs_get(&mut self) -> String;
+    /// `patch` is a JSON object with any of those keys: only those change, unknown keys are ignored, a bad value
+    /// is `invalid`. In `last_modes` an empty mode removes the board. Returns `{"ok":true,"prefs":{..}}`; `changes` lists `prefs`.
+    fn prefs_set(&mut self, patch: String) -> String;
+    /// What readers will see for the next post: `{"ok":true,"kind":"uid"|"alias"|"anonymous","label","fingerprint"|null,
+    /// "rotates":"per_board"|"per_thread"|"never"|"time"|null,"note_key"}`. `who_mode` is a `who` object, or `uid`,
+    /// `alias`, `anonymous`; `board` may be empty for a new board. `fingerprint` and `rotates` are null when no key is
+    /// shown (anonymous, or a name without the id). `note_key`: `anonymous`, `alias`, `uid_<rotates>`, `alias_uid_<rotates>`.
+    fn identity_preview(&mut self, account: String, board: String, who_mode: String) -> String;
     fn draft_save(&mut self, key: String, title: String, text: String) -> String;
     /// `{"ok":true,"drafts":[{key,title,text,at}]}`.
     fn drafts_list(&mut self) -> String;
@@ -69,6 +84,9 @@ pub trait CairnCoreModule: Send + 'static {
     fn outbox_retry(&mut self, key: String) -> String;
     /// A failed or mining entry goes back to a draft.
     fn outbox_edit(&mut self, key: String) -> String;
+    /// Throws away an unsent entry for good: `failed` (refused or not) or `mining`, or `sending` for longer than the
+    /// resend window. A `sent` or `queued` one is `invalid`. The local copy of a refused board, thread or reply goes too.
+    fn outbox_discard(&mut self, key: String) -> String;
 
     /// The Network page: `{"ok":true,"link","connection","preset","link_error","send_error","peers":null,"topics":[],
     /// "boards","last_seen" (Unix ms),"outbox_pending","counters":{sent,deferred,received,received_store,suppressed,
@@ -77,7 +95,7 @@ pub trait CairnCoreModule: Send + 'static {
 
     /// What changed since `since_rev` (a `rev` from an earlier answer; empty means never). Cheap: no view is built,
     /// so a UI can poll it and refetch only what is dirty. Drives the same loop as the other reads.
-    /// `{"ok":true,"rev":N,"dirty":["boards","board:<id>","thread:<id>","outbox","accounts","network","drafts"]}`.
+    /// `{"ok":true,"rev":N,"dirty":["boards","board:<id>","thread:<id>","outbox","accounts","network","drafts","prefs"]}`.
     /// A rev that is unknown or older than the last 256 changes lists everything, with `board:*` and `thread:*`
     /// for every board and thread view.
     fn changes(&mut self, since_rev: String) -> String;
@@ -232,6 +250,31 @@ impl CairnCoreModule for Cairn {
             forum::call(&self.f, |f| f.mute(&key))
         })
     }
+    fn unmute(&mut self, key: String) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.unmute(&key))
+        })
+    }
+    fn mutes_list(&mut self) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.mutes_list())
+        })
+    }
+    fn prefs_get(&mut self) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.prefs_get())
+        })
+    }
+    fn prefs_set(&mut self, patch: String) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.prefs_set(&patch))
+        })
+    }
+    fn identity_preview(&mut self, account: String, board: String, who_mode: String) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.identity_preview(&account, &board, &who_mode))
+        })
+    }
     fn draft_save(&mut self, key: String, title: String, text: String) -> String {
         guard(|| {
             forum::call(&self.f, |f| f.draft_save(&key, &title, &text))
@@ -256,6 +299,11 @@ impl CairnCoreModule for Cairn {
     fn outbox_edit(&mut self, key: String) -> String {
         guard(|| {
             forum::call(&self.f, |f| f.outbox_edit(&key))
+        })
+    }
+    fn outbox_discard(&mut self, key: String) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.outbox_discard(&key))
         })
     }
     fn changes(&mut self, since_rev: String) -> String {

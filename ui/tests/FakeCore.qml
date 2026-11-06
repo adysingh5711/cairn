@@ -13,10 +13,13 @@ QtObject {
     property var boardInfo: ({ id: "b1", name: "Rust help", description: "Ask anything about the core.", min_pow: 12 })
     property var net: ({ link: "Ready", connection: "Connected", counters: { received_store: 0 } })
     property var threadData: null              // the thread_view reply body {board, thread, replies}; null: not_found
-    property var actionReply: ({ ok: true })   // edit, retract, mute, outbox_retry, outbox_edit
+    property var actionReply: ({ ok: true })   // edit, retract, mute, unmute, outbox_retry, outbox_edit, outbox_discard
     property var createReply: ({ ok: true, local_id: "k1", state: "mining" })
     property var accountReply: null            // null: answers with the account it was asked for
     property string backupPassword: "correct horse"   // the password backup_import accepts
+    property var mutes: []                     // mutes_list rows {key, fingerprint, label}
+    property var prefs: ({ theme: "system", reduce_motion: false, last_modes: ({}), rail_collapsed: false })
+    property var preview: null                 // identity_preview answer; null: a per-board uid key
     property string rev: "2"
     property var dirty: ["boards", "accounts", "outbox", "network", "drafts", "board:*", "thread:*"]
 
@@ -30,11 +33,16 @@ QtObject {
         else if (method === "accounts_list") r.accounts = accounts
         else if (method === "outbox_list") r.entries = outbox
         else if (method === "drafts_list") r.drafts = drafts
+        else if (method === "mutes_list") r.mutes = mutes
+        else if (method === "prefs_get") r.prefs = prefs
+        else if (method === "prefs_set") { prefs = Object.assign({}, prefs, JSON.parse(args[0])); r.prefs = prefs }
+        else if (method === "identity_preview") r = preview || { ok: true, kind: args[2] === "anonymous" ? "anonymous" : "uid", label: args[2] === "anonymous" ? "Anonymous" : "uid 9f3a61c0b2d4",
+            fingerprint: args[2] === "anonymous" ? null : "9f3a61c0b2d4", rotates: args[2] === "anonymous" ? null : "per_board", note_key: args[2] === "anonymous" ? "anonymous" : "uid_per_board" }
         else if (method === "network_status") { if (net === null) r = { ok: false, error: { code: "offline", message: "no network" } }; else r = Object.assign({ ok: true }, net) }
         else if (method === "board_view") { r.board = boardInfo; r.threads = threads }
         else if (method === "thread_view") r = threadData ? Object.assign({ ok: true }, threadData) : { ok: false, error: { code: "not_found", message: "no such thread" } }
         else if (method === "board_create" || method === "thread_create" || method === "reply_create") r = createReply
-        else if (["edit", "retract", "mute", "outbox_retry", "outbox_edit"].indexOf(method) >= 0) r = typeof actionReply === "function" ? actionReply(method, args) : actionReply
+        else if (["edit", "retract", "mute", "unmute", "outbox_retry", "outbox_edit", "outbox_discard"].indexOf(method) >= 0) r = typeof actionReply === "function" ? actionReply(method, args) : actionReply
         else if (method === "account_create") r = accountReply || { ok: true, account: { id: "77b0e9c4a1d2f300", name: args[0], policy: args[1], epoch: 1, created: 0 } }
         if (method === "account_create" && r.ok === true) accounts = accounts.concat([r.account])
         else if (method === "account_rotate") {

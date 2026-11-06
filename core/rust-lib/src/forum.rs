@@ -111,7 +111,7 @@ struct Rev {
 
 const RING: usize = 256;
 /// Stands for everything: `board:*` and `thread:*` mean every board and thread view.
-const ALL: [&str; 7] = ["boards", "board:*", "thread:*", "outbox", "accounts", "network", "drafts"];
+const ALL: [&str; 8] = ["boards", "board:*", "thread:*", "outbox", "accounts", "network", "drafts", "prefs"];
 
 impl Rev {
     fn bump(&mut self, tag: impl Into<String>) {
@@ -120,6 +120,68 @@ impl Rev {
         if self.ring.len() > RING {
             self.ring.pop_front();
         }
+    }
+}
+
+/// Small UI preferences, kept on this device (`prefs.json`). Unknown keys in a file or a patch are ignored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Prefs {
+    /// `dark`, `light` or `system`.
+    theme: String,
+    reduce_motion: bool,
+    /// Board id -> the last `who.mode` used there.
+    last_modes: BTreeMap<String, String>,
+    rail_collapsed: bool,
+}
+
+impl Default for Prefs {
+    fn default() -> Self {
+        Prefs { theme: "system".into(), reduce_motion: false, last_modes: BTreeMap::new(), rail_collapsed: false }
+    }
+}
+
+const MAX_LAST_MODES: usize = 64;
+
+impl Prefs {
+    fn json(&self) -> Value {
+        json!({ "theme": self.theme, "reduce_motion": self.reduce_motion, "last_modes": self.last_modes, "rail_collapsed": self.rail_collapsed })
+    }
+
+    /// Merges a patch: only the keys present change, unknown keys are ignored, a wrong type or value is
+    /// `invalid`. In `last_modes` an empty mode removes the board's entry.
+    fn patched(&self, v: &Value) -> Result<Prefs, E> {
+        let Some(o) = v.as_object() else { return invalid("prefs is a JSON object") };
+        let mut p = self.clone();
+        if let Some(t) = o.get("theme") {
+            match t.as_str() {
+                Some(t @ ("dark" | "light" | "system")) => p.theme = t.into(),
+                _ => return invalid("theme is dark, light or system"),
+            }
+        }
+        for (k, dst) in [("reduce_motion", &mut p.reduce_motion), ("rail_collapsed", &mut p.rail_collapsed)] {
+            if let Some(b) = o.get(k) {
+                *dst = b.as_bool().map_or_else(|| invalid(format!("{k} is true or false")), Ok)?;
+            }
+        }
+        if let Some(m) = o.get("last_modes") {
+            let Some(m) = m.as_object() else { return invalid("last_modes is an object") };
+            for (b, mode) in m {
+                match mode.as_str() {
+                    Some("") => {
+                        p.last_modes.remove(b);
+                    }
+                    Some(mode @ ("uid" | "alias" | "anonymous")) if b.len() <= 64 => {
+                        p.last_modes.insert(b.clone(), mode.into());
+                    }
+                    _ => return invalid("last_modes maps a board id to uid, alias or anonymous"),
+                }
+            }
+            // ponytail: past the cap the smallest board ids go first, an LRU if anyone has that many boards.
+            while p.last_modes.len() > MAX_LAST_MODES {
+                p.last_modes.pop_first();
+            }
+        }
+        Ok(p)
     }
 }
 
@@ -134,6 +196,7 @@ pub struct Forum {
     accts: Vec<Account>,
     /// Ids of events we authored, anonymous ones included (their one-time key is gone). Persisted.
     mine: BTreeSet<Id>,
+    prefs: Prefs,
     pub(crate) hlc: Hlc,
     /// Network glue state (`net.rs`).
     pub(crate) net: crate::net::Net,
@@ -284,7 +347,7 @@ impl Forum {
         };
         let mut hlc = Hlc::default();
         replica.iter().for_each(|e| hlc.observe(e.u.hlc));
-        let mut f = Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![], rev: Rev::default() };
+        let mut f = Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, prefs: std::fs::read(dir.join("prefs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v| Prefs::default().patched(&v).ok()).unwrap_or_default(), hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![], rev: Rev::default() };
         (f.rev.rlen, f.rev.ob, f.rev.dr) = (f.replica.len(), f.ob_sig(), f.draft_sig());
         Ok(f)
     }
@@ -649,6 +712,85 @@ impl Forum {
         Ok(json!({}))
     }
 
+    /// Takes a key off the local mute list. Not an error if it was not there.
+    pub fn unmute(&mut self, key: &str) -> R {
+        let k = id_arg(key, "key")?;
+        if self.local.muted.remove(&k) {
+            persist::save_local(&self.dir, &self.local).map_err(internal)?;
+            self.touch_views();
+        }
+        Ok(json!({}))
+    }
+
+    /// `{"mutes":[{key,fingerprint,label}]}`: the label is the name the key posted under when we hold a post of it.
+    pub fn mutes_list(&mut self) -> R {
+        let rows: Vec<Value> = self
+            .local
+            .muted
+            .iter()
+            .map(|k| {
+                let name = self.replica.iter().filter(|e| e.pubkey == *k).find_map(|e| match &e.u.body {
+                    Body::Thread { who: Who::Alias { name, show_uid: true }, .. } | Body::Reply { who: Who::Alias { name, show_uid: true }, .. } => Some(name.clone()),
+                    _ => None,
+                });
+                let label = name.map_or_else(|| format!("uid {}", fp(k)), |n| format!("{n} ({})", fp(k)));
+                json!({ "key": hex(k), "fingerprint": fp(k), "label": label })
+            })
+            .collect();
+        Ok(json!({ "mutes": rows }))
+    }
+
+    pub fn prefs_get(&mut self) -> R {
+        Ok(json!({ "prefs": self.prefs.json() }))
+    }
+
+    /// Merges a patch (see `Prefs::patched`) and saves it. The file is capped by its fields: a small object.
+    pub fn prefs_set(&mut self, patch: &str) -> R {
+        let v: Value = serde_json::from_str(patch).or_else(|_| invalid("prefs is not JSON"))?;
+        let p = self.prefs.patched(&v)?;
+        if p != self.prefs {
+            persist::write_atomic(&self.dir.join("prefs.json"), p.json().to_string().as_bytes()).map_err(internal)?;
+            self.prefs = p;
+            self.rev.bump("prefs");
+        }
+        Ok(json!({ "prefs": self.prefs.json() }))
+    }
+
+    /// What readers will see for the next post of `account` on `board` (empty board: a new board) as `who`
+    /// (a `who` JSON object, or just `uid`, `alias`, `anonymous`). The key comes from the same `signer` that
+    /// signs the post, so it is the real one. A thread's first post has no thread id yet, so `per_thread`
+    /// shows the board key, as the post will.
+    pub fn identity_preview(&mut self, account: &str, board: &str, who_mode: &str) -> R {
+        let who = match serde_json::from_str::<Value>(who_mode) {
+            Ok(v) if v.is_object() => who_arg(&v)?,
+            _ => match who_mode.trim() {
+                "uid" => Who::Uid,
+                "alias" => Who::Alias { name: String::new(), show_uid: false },
+                "anonymous" => Who::Anonymous,
+                _ => return invalid("who is uid, alias or anonymous"),
+            },
+        };
+        let a = self.account(account)?;
+        let board = if board.trim().is_empty() { ZERO } else { id_arg(board, "board")? };
+        let key = match who {
+            Who::Anonymous | Who::Alias { show_uid: false, .. } => None,
+            _ => Some(Self::signer(a, &who, &board, None).verifying_key().to_bytes()),
+        };
+        let rotates = key.map(|_| match a.policy {
+            Policy::Never => "never",
+            Policy::PerBoard => "per_board",
+            Policy::PerThread => "per_thread",
+            Policy::TimeBased(_) => "time",
+        });
+        let (kind, label, note) = match (&who, rotates) {
+            (Who::Anonymous, _) => ("anonymous", "Anonymous".to_string(), "anonymous".to_string()),
+            (Who::Alias { name, .. }, None) => ("alias", name.clone(), "alias".to_string()),
+            (Who::Alias { name, .. }, Some(r)) => ("alias", format!("{name} ({})", fp(&key.unwrap_or_default())), format!("alias_uid_{r}")),
+            (_, r) => ("uid", format!("uid {}", fp(&key.unwrap_or_default())), format!("uid_{}", r.unwrap_or("never"))),
+        };
+        Ok(json!({ "kind": kind, "label": label, "fingerprint": key.map(|k| fp(&k)), "rotates": rotates, "note_key": note }))
+    }
+
     // ---- changes ----
 
     /// Every board and thread view may have changed.
@@ -780,6 +922,36 @@ impl Forum {
     pub fn outbox_retry(&mut self, key: &str) -> R {
         self.ob.retry(key.trim()).map_err(rej)?;
         self.commit()?;
+        Ok(json!({}))
+    }
+
+    /// Throws away an unsent entry (failed, refused, mining, or sending past the resend window; never a
+    /// sent one). Its local copy goes too, so a refused board or thread leaves the views and the
+    /// "mine" mark.
+    pub fn outbox_discard(&mut self, key: &str) -> R {
+        let e = self.ob.discard(key.trim(), now_ms()).map_err(rej)?;
+        if let Some(id) = e.id {
+            if self.replica.remove(&id) {
+                self.log = persist::rewrite(&self.dir, &self.replica).map_err(internal)?;
+            }
+            if self.mine.remove(&id) {
+                let _ = serde_json::to_vec(&self.mine).map(|b| persist::write_atomic(&self.dir.join("mine.json"), &b));
+            }
+        }
+        self.commit()?;
+        let meta = serde_json::from_str::<Value>(&e.meta).unwrap_or(Value::Null);
+        let board = match (meta["k"].as_str(), e.id) {
+            (Some("board"), Some(id)) => Some(hex(&id)),
+            _ => meta["b"].as_str().map(String::from),
+        };
+        ["boards", "outbox"].iter().for_each(|t| self.rev.bump(*t));
+        if let Some(b) = board {
+            self.rev.bump(format!("board:{b}"));
+        }
+        if let Some(t) = meta["t"].as_str().map(String::from).or_else(|| (meta["k"] == "thread").then(|| e.id.map(|i| hex(&i))).flatten()) {
+            self.rev.bump(format!("thread:{t}"));
+        }
+        self.rev.rlen = self.replica.len();
         Ok(json!({}))
     }
 
@@ -1153,5 +1325,192 @@ pub(crate) mod tests {
         settle(&mut c);
         let v = j(c.board_view(board));
         assert_eq!(v["threads"].as_array().unwrap().len(), 2);
+    }
+
+    /// Marks every unsent entry refused by Delivery, as a refusing network would.
+    fn refuse_all(c: &crate::Cairn) {
+        let mut g = lock(&c.f);
+        let f = g.as_mut().unwrap();
+        f.ob.drain(1, 0, || true, |_, _| Err(cairn_logic::outbox::SendError::Refused("no".into())));
+        f.commit().unwrap();
+    }
+
+    #[test]
+    fn unmute_restores_the_text_lists_mutes_and_survives_restart() {
+        let d = Dir::new("unmute");
+        let (key, thread);
+        {
+            let mut c = open(&d);
+            let (acct, board, t) = setup(&mut c);
+            thread = t;
+            j(c.reply_create(acct, board, thread.clone(), String::new(), "loud".into(), who("alias", "Moss", true), String::new()));
+            settle(&mut c);
+            key = j(c.thread_view(thread.clone()))["replies"][0]["post"]["author"]["key"].as_str().unwrap().to_string();
+            assert_eq!(j(c.mutes_list())["mutes"].as_array().unwrap().len(), 0);
+            j(c.mute(key.clone()));
+            let m = j(c.mutes_list());
+            assert_eq!((m["mutes"][0]["key"].as_str(), m["mutes"][0]["label"].as_str().map(|l| l.starts_with("Moss ("))), (Some(key.as_str()), Some(true)), "{m}");
+            let (r, _) = changes(&mut c, "");
+            j(c.unmute(key.clone()));
+            let (_, dirty) = changes(&mut c, &r);
+            assert!(dirty.contains(&"boards".to_string()) && dirty.contains(&"thread:*".to_string()), "{dirty:?}");
+            assert_eq!(j(c.thread_view(thread.clone()))["replies"][0]["post"]["text"], "loud");
+            j(c.unmute(key.clone())); // idempotent
+            assert_eq!(code(c.unmute("short".into())), "invalid");
+            j(c.mute(key.clone()));
+        }
+        let mut c = open(&d);
+        assert_eq!(j(c.mutes_list())["mutes"].as_array().unwrap().len(), 1);
+        j(c.unmute(key));
+        drop(c);
+        let mut c = open(&d);
+        assert_eq!(j(c.mutes_list())["mutes"].as_array().unwrap().len(), 0, "stays unmuted");
+        assert_eq!(j(c.thread_view(thread))["replies"][0]["post"]["muted"], false);
+    }
+
+    #[test]
+    fn discarding_a_refused_board_and_thread_removes_them_everywhere_for_good() {
+        let d = Dir::new("discard");
+        let board;
+        {
+            let mut c = open(&d);
+            let acct = j(c.account_create("Asha".into(), "per_board".into()))["account"]["id"].as_str().unwrap().to_string();
+            j(c.board_create(acct.clone(), "General".into(), "Anything".into()));
+            settle(&mut c);
+            board = j(c.boards_list())["boards"][0]["id"].as_str().unwrap().to_string();
+            j(c.thread_create(acct.clone(), board.clone(), "T1".into(), "text".into(), who("uid", "", false), String::new()));
+            settle(&mut c);
+            refuse_all(&c);
+            let ob = j(c.outbox_list());
+            let key = |kind: &str| ob["entries"].as_array().unwrap().iter().find(|e| e["kind"] == kind).unwrap()["key"].as_str().unwrap().to_string();
+            assert_eq!(ob["entries"][0]["refused"], true);
+            let (r, _) = changes(&mut c, "");
+            j(c.outbox_discard(key("thread")));
+            let (_, dirty) = changes(&mut c, &r);
+            for t in ["boards", "outbox", &format!("board:{board}")] {
+                assert!(dirty.iter().any(|d| d == t), "{t} in {dirty:?}");
+            }
+            assert_eq!(j(c.board_view(board.clone()))["threads"].as_array().unwrap().len(), 0);
+            assert_eq!(j(c.outbox_list())["entries"].as_array().unwrap().len(), 1);
+            j(c.outbox_discard(key("board")));
+            assert_eq!(j(c.boards_list())["boards"].as_array().unwrap().len(), 0);
+            assert_eq!(j(c.outbox_list())["entries"].as_array().unwrap().len(), 0);
+            assert_eq!(code(c.outbox_discard("gone".into())), "not_found");
+        }
+        // restart: the outbox, the replica and the "mine" marks all stay empty
+        let mut c = open(&d);
+        assert_eq!(j(c.boards_list())["boards"].as_array().unwrap().len(), 0);
+        assert_eq!(j(c.outbox_list())["entries"].as_array().unwrap().len(), 0);
+        let g = lock(&c.f);
+        assert!(g.as_ref().unwrap().mine.is_empty());
+        drop(g);
+    }
+
+    #[test]
+    fn a_sent_entry_cannot_be_discarded_and_keeps_its_post() {
+        let d = Dir::new("nodiscard");
+        let mut c = open(&d);
+        let (_, board, _) = setup(&mut c);
+        {
+            let mut g = lock(&c.f);
+            let f = g.as_mut().unwrap();
+            let keys: Vec<String> = f.ob.entries().iter().map(|e| e.key.clone()).collect();
+            keys.iter().for_each(|k| f.ob.sent(k, now_ms()).unwrap());
+        }
+        let ob = j(c.outbox_list());
+        let key = ob["entries"][0]["key"].as_str().unwrap().to_string();
+        assert_eq!(code(c.outbox_discard(key)), "invalid");
+        assert_eq!(j(c.board_view(board))["threads"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn prefs_default_merge_persist_and_reject_bad_values() {
+        let d = Dir::new("prefs");
+        let b = "ab".repeat(32);
+        {
+            let mut c = open(&d);
+            let p = j(c.prefs_get())["prefs"].clone();
+            assert_eq!(p, json!({ "theme": "system", "reduce_motion": false, "last_modes": {}, "rail_collapsed": false }));
+            let (r, _) = changes(&mut c, "");
+            let patch = json!({ "theme": "dark", "reduce_motion": true, "last_modes": { b.clone(): "anonymous" }, "bogus": 1 }).to_string();
+            let p = j(c.prefs_set(patch))["prefs"].clone();
+            assert_eq!((p["theme"].as_str(), p["reduce_motion"].as_bool(), p["rail_collapsed"].as_bool(), p.get("bogus")), (Some("dark"), Some(true), Some(false), None));
+            assert_eq!(changes(&mut c, &r).1, ["prefs"]);
+            // a patch changes only what it names; the same patch again changes nothing
+            let (r, _) = changes(&mut c, &r);
+            j(c.prefs_set(json!({ "rail_collapsed": true }).to_string()));
+            j(c.prefs_set(json!({ "rail_collapsed": true }).to_string()));
+            assert_eq!(j(c.prefs_get())["prefs"]["theme"], "dark");
+            assert_eq!(changes(&mut c, &r).1, ["prefs"]);
+            for bad in [r#"{"theme":"neon"}"#, r#"{"reduce_motion":"yes"}"#, r#"{"last_modes":{"x":"god"}}"#, r#"{"last_modes":[]}"#, "[1]", "nope"] {
+                assert_eq!(code(c.prefs_set(bad.into())), "invalid", "{bad}");
+            }
+            assert_eq!(j(c.prefs_get())["prefs"]["theme"], "dark", "a rejected patch changes nothing");
+            // bounded: many boards never grow the map past the cap, and "" removes one
+            let many: serde_json::Map<String, Value> = (0..200u8).map(|i| (hex(&[i; 32]), json!("uid"))).collect();
+            let p = j(c.prefs_set(json!({ "last_modes": many }).to_string()))["prefs"].clone();
+            assert_eq!(p["last_modes"].as_object().unwrap().len(), MAX_LAST_MODES);
+            let first = p["last_modes"].as_object().unwrap().keys().next().unwrap().clone();
+            let p = j(c.prefs_set(json!({ "last_modes": { first.clone(): "" } }).to_string()))["prefs"].clone();
+            assert!(p["last_modes"].get(&first).is_none());
+            j(c.prefs_set(json!({ "last_modes": { b.clone(): "alias" } }).to_string()));
+        }
+        let mut c = open(&d);
+        let p = j(c.prefs_get())["prefs"].clone();
+        assert_eq!((p["theme"].as_str(), p["reduce_motion"].as_bool(), p["rail_collapsed"].as_bool(), p["last_modes"][&b].as_str()), (Some("dark"), Some(true), Some(true), Some("alias")));
+        // a broken file gives the defaults, not an error
+        std::fs::write(d.0.join("prefs.json"), b"{broken").unwrap();
+        drop(c);
+        let mut c = open(&d);
+        assert_eq!(j(c.prefs_get())["prefs"]["theme"], "system");
+        assert!(!d.0.join("prefs.tmp").exists());
+    }
+
+    #[test]
+    fn identity_preview_shows_the_key_the_post_really_gets_for_each_policy() {
+        let d = Dir::new("preview");
+        let mut c = open(&d);
+        let (acct, board, _) = setup(&mut c); // per_board
+        let uid = who("uid", "", false);
+        let real = |c: &mut crate::Cairn, acct: &str, board: &str, w: &str| -> Value {
+            let id = j(c.thread_create(acct.into(), board.into(), "T".into(), "x".into(), w.into(), String::new()))["local_id"].as_str().unwrap().to_string();
+            settle(c);
+            let ob = j(c.outbox_list());
+            let post = ob["entries"].as_array().unwrap().iter().find(|e| e["key"] == id.as_str()).unwrap()["id"].as_str().unwrap().to_string();
+            let t = j(c.board_view(board.into()));
+            t["threads"].as_array().unwrap().iter().find(|t| t["id"] == post.as_str()).unwrap()["author"].clone()
+        };
+        for (policy, rotates) in [("never", "never"), ("per_board", "per_board"), ("per_thread", "per_thread"), ("time:7", "time")] {
+            let a = j(c.account_create(format!("A-{policy}"), policy.into()))["account"]["id"].as_str().unwrap().to_string();
+            let p = j(c.identity_preview(a.clone(), board.clone(), "uid".into()));
+            assert_eq!((p["kind"].as_str(), p["rotates"].as_str()), (Some("uid"), Some(rotates)), "{p}");
+            assert_eq!(p["note_key"], format!("uid_{rotates}"));
+            let author = real(&mut c, &a, &board, &uid);
+            assert_eq!(p["fingerprint"], author["fingerprint"], "{policy}: the preview is the real key");
+            assert_eq!(p["label"], author["label"]);
+            let id = a.get(..12).unwrap_or(&a);
+            assert_eq!(p["fingerprint"] == id, policy == "never", "the account id is the public key only under never");
+            // an alias with the id shows the same key; a name alone shows none
+            let al = j(c.identity_preview(a.clone(), board.clone(), who("alias", "Moss", true)));
+            assert_eq!((al["label"].as_str().map(|l| l.starts_with("Moss (")), al["fingerprint"].clone(), al["note_key"].as_str()), (Some(true), p["fingerprint"].clone(), Some(format!("alias_uid_{rotates}").as_str())));
+            let nm = j(c.identity_preview(a.clone(), board.clone(), who("alias", "Moss", false)));
+            assert_eq!((nm["label"].as_str(), nm["fingerprint"].clone(), nm["rotates"].clone(), nm["note_key"].as_str()), (Some("Moss"), Value::Null, Value::Null, Some("alias")));
+        }
+        // different boards give different keys under per_board, the same under never
+        let b2 = {
+            j(c.board_create(acct.clone(), "Second".into(), "More".into()));
+            settle(&mut c);
+            j(c.boards_list())["boards"].as_array().unwrap().iter().find(|b| b["name"] == "Second").unwrap()["id"].as_str().unwrap().to_string()
+        };
+        let fp_of = |c: &mut crate::Cairn, a: &str, b: &str| j(c.identity_preview(a.into(), b.into(), "uid".into()))["fingerprint"].clone();
+        assert_ne!(fp_of(&mut c, &acct, &board), fp_of(&mut c, &acct, &b2));
+        let never = j(c.account_create("N".into(), "never".into()))["account"]["id"].as_str().unwrap().to_string();
+        assert_eq!(fp_of(&mut c, &never, &board), fp_of(&mut c, &never, &b2));
+        // a new board (empty id) and anonymous
+        assert!(j(c.identity_preview(acct.clone(), String::new(), "uid".into()))["fingerprint"].is_string());
+        let an = j(c.identity_preview(acct.clone(), board.clone(), "anonymous".into()));
+        assert_eq!((an["kind"].as_str(), an["label"].as_str(), an["fingerprint"].clone(), an["rotates"].clone(), an["note_key"].as_str()), (Some("anonymous"), Some("Anonymous"), Value::Null, Value::Null, Some("anonymous")));
+        assert_eq!(code(c.identity_preview("00".repeat(8), board.clone(), "uid".into())), "not_found");
+        assert_eq!(code(c.identity_preview(acct, board, "god".into())), "invalid");
     }
 }
