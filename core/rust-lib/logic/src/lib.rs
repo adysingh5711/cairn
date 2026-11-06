@@ -6,7 +6,10 @@ pub mod backup;
 pub mod event;
 pub mod hlc;
 pub mod keys;
+pub mod persist;
 pub mod pow;
+pub mod reducer;
+pub mod replica;
 pub mod store;
 pub mod wire;
 
