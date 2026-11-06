@@ -18,6 +18,21 @@ TestCase {
         compare(Tokens.motion.base, 160)
         verify(Qt.fontFamilies().indexOf(Tokens.serif) >= 0 || Tokens.serif === "Georgia")
     }
+    // The helpers hold no regular expressions (they can trap under Basecamp's hardened runtime).
+    function test_format_without_regex() {
+        compare(F.ago(1000000, 1000000 + 4000), "just now")
+        compare(F.ago(1000000, 1000000 + 5000), "5 s ago")
+        compare(F.ago(0, 40 * 86400000), "on 1970-01-01")
+        compare(F.clip("  a \n\t b   c  ", 50), "a b c")
+        compare(F.clip("one two three", 4), "one…") // no space left before the ellipsis
+        compare(F.clip("one two three", 7), "one two…")
+        compare(F.clip("", 5), "")
+        compare(F.policyHint("time:3"), "New key every 3 days")
+        compare(F.policyHint("time:"), "")
+        compare(F.policyHint("time:3x"), "")
+        compare(F.policyLabel("time:30"), "Every 30 days")
+        compare(F.policyLabel("time:x"), "Unknown")
+    }
     function test_format() {
         compare(F.plural(1, "reply", "replies"), "1 reply")
         compare(F.plural(12, "reply", "replies"), "12 replies")

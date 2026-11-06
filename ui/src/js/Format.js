@@ -14,8 +14,8 @@ function age(ms, now) {
 }
 function ago(ms, now) {
     var a = age(ms, now)
-    if (/^[0-4] s$/.test(a)) return "just now"
-    return /^\d{4}-/.test(a) ? "on " + a : a + " ago"
+    if (a.length === 3 && a.slice(1) === " s" && "01234".indexOf(a.charAt(0)) >= 0) return "just now"
+    return a.charAt(4) === "-" ? "on " + a : a + " ago" // only a date ("2026-11-06") has a dash at index 4
 }
 
 // First n hex characters and an ellipsis: "3fa2…" (fingerprints, n 4) or "3fa2c1…" (account ids, n 6).
@@ -24,9 +24,28 @@ function short(hex, n) {
     n = n || 4
     return hex.length > n ? hex.slice(0, n) + "…" : hex
 }
+// Runs of white space become one space. Plain string code: no regular expressions (they can trap under Basecamp's hardened runtime).
+function squash(text) {
+    var out = "", gap = false
+    for (var i = 0; i < text.length; i++) {
+        var c = text.charAt(i)
+        if (" \t\n\r\f\v\u00a0\u2028\u2029\ufeff".indexOf(c) >= 0) gap = true
+        else { out += (gap && out ? " " : "") + c; gap = false }
+    }
+    return out
+}
+// The days of "time:<days>" (digits only), or -1 when p is not that form.
+function timeDays(p) {
+    p = p || ""
+    var d = p.indexOf("time:") === 0 ? p.slice(5) : ""
+    for (var i = 0; i < d.length; i++) if (d.charAt(i) < "0" || d.charAt(i) > "9") return -1
+    return d === "" ? -1 : +d
+}
 function clip(text, n) {
-    text = (text || "").replace(/\s+/g, " ").trim()
-    return text.length > n ? text.slice(0, n).replace(/\s+$/, "") + "…" : text
+    text = squash(text || "")
+    if (text.length <= n) return text
+    text = text.slice(0, n)
+    return (text.charAt(text.length - 1) === " " ? text.slice(0, -1) : text) + "…"
 }
 
 // Author {kind, label, key?, fingerprint?, name?} from the core. The label already reads "uid 3fa2…",
@@ -65,8 +84,8 @@ function policyHint(p) {
     if (p === "per_board") return "New key for this board"
     if (p === "per_thread") return "New key for every thread"
     if (p === "never") return "Same key on every board"
-    var d = /^time:(\d+)$/.exec(p || "")
-    return d ? "New key every " + plural(+d[1], "day") : ""
+    var d = timeDays(p)
+    return d >= 0 ? "New key every " + plural(d, "day") : ""
 }
 
 // What to say for the "Post as" choice of the composer. who = {mode, name, show_uid}.
@@ -128,8 +147,8 @@ var policies = [
 ]
 function policyLabel(p) {
     var hit = policies.filter(function (x) { return x.id === p })[0]
-    var d = /^time:(\d+)$/.exec(p || "")
-    return hit ? hit.label : d ? "Every " + plural(+d[1], "day") : "Unknown"
+    var d = timeDays(p)
+    return hit ? hit.label : d >= 0 ? "Every " + plural(d, "day") : "Unknown"
 }
 // A backup_import / backup_export failure in words. The core says "wrong password or damaged backup" for a bad password.
 function backupError(r) {

@@ -73,10 +73,10 @@ TestCase {
         compare(failed.info.label, "Failed")
         compare(refused.target, "Reply in Rust help")
         compare(failed.target, "New thread in Rust help")
-        verify(/^This board refused the post: text too long for this board\. Edit and send again\.$/.test(F.failLine(refused.entry, refused.now)))
-        verify(/^Failed: no connection to the Logos network · tries 3 · retry in 40 s$/.test(F.failLine(failed.entry, failed.now)))
+        compare(F.failLine(refused.entry, refused.now), "This board refused the post: text too long for this board. Edit and send again.")
+        compare(F.failLine(failed.entry, failed.now), "Failed: no connection to the Logos network · tries 3 · retry in 40 s")
         failed.now = fx.now + 30000
-        verify(/retry in 10 s$/.test(F.failLine(failed.entry, failed.now)))
+        verify(F.failLine(failed.entry, failed.now).slice(-13) === "retry in 10 s")
     }
 
     function test_retry_only_when_it_can_retry_and_edit_only_for_threads_and_replies() {
