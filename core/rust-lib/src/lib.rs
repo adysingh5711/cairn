@@ -60,7 +60,7 @@ pub trait CairnCoreModule: Send + 'static {
     fn retract(&mut self, account: String, board: String, target: String) -> String;
     /// Hides every post of this author key (64 hex, from a post's `author.key`). Local only.
     fn mute(&mut self, key: String) -> String;
-    fn draft_save(&mut self, key: String, text: String) -> String;
+    fn draft_save(&mut self, key: String, title: String, text: String) -> String;
     /// `{"ok":true,"drafts":[{key,title,text,at}]}`.
     fn drafts_list(&mut self) -> String;
     /// `{"ok":true,"entries":[{key,kind,state,title,text,attempts,error,retry_at,refused,id,created}]}`.
@@ -177,8 +177,8 @@ impl CairnCoreModule for Cairn {
     fn mute(&mut self, key: String) -> String {
         forum::call(&self.f, |f| f.mute(&key))
     }
-    fn draft_save(&mut self, key: String, text: String) -> String {
-        forum::call(&self.f, |f| f.draft_save(&key, &text))
+    fn draft_save(&mut self, key: String, title: String, text: String) -> String {
+        forum::call(&self.f, |f| f.draft_save(&key, &title, &text))
     }
     fn drafts_list(&mut self) -> String {
         forum::call(&self.f, |f| f.drafts_list())

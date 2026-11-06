@@ -74,8 +74,8 @@ ColumnLayout {
         id: saver
         interval: 800
         onTriggered: {
-            if (cp.text.trim() === "" || cp.posting) return
-            Core.draftSave(cp.bridge(), cp.ensureKey(), cp.text, function (r) {
+            if ((cp.text.trim() === "" && cp.title.trim() === "") || cp.posting) return
+            Core.draftSave(cp.bridge(), cp.ensureKey(), cp.title.trim(), cp.text, function (r) {
                 cp.draftNote = r && r.ok === true ? "Draft saved" : "Draft not saved: " + (F.errorText(r) || "no answer from the core")
             })
         }

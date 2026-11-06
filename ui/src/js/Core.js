@@ -44,7 +44,7 @@ function replyCreate(b, account, board, thread, parent, text, who, draftId, done
 function edit(b, account, board, target, text, done) { call(b, "edit", [account, board, target, text], done) }
 function retract(b, account, board, target, done) { call(b, "retract", [account, board, target], done) }
 function mute(b, key, done) { call(b, "mute", [key], done) }
-function draftSave(b, key, text, done) { call(b, "draft_save", [key, text], done) }
+function draftSave(b, key, title, text, done) { call(b, "draft_save", [key, title, text], done) }
 function draftsList(b, done) { call(b, "drafts_list", [], done) }
 function outboxList(b, done) { call(b, "outbox_list", [], done) }
 function outboxRetry(b, key, done) { call(b, "outbox_retry", [key], done) }

@@ -177,7 +177,8 @@ TestCase {
         c.text = "half written"
         tryVerify(function () { return fake.last("draft_save") !== null }, 3000)
         var d = fake.last("draft_save")
-        compare(d.args[1], "half written")
+        compare(d.args[1], "")
+        compare(d.args[2], "half written")
         compare(c.draftNote, "Draft saved")
         // reopen: the Store hands the draft back, the key stays the same
         var c2 = make({ kind: "reply", thread: "t1" })
@@ -186,6 +187,17 @@ TestCase {
         compare(c2.draftNote, "Draft restored")
         c2.post()
         compare(fake.last("reply_create").args[6], d.args[0])      // same draft id, so the core makes one post
+    }
+
+    function test_thread_draft_keeps_title() {
+        var c = make({ kind: "thread", board: "b1" })
+        c.title = "Keys"; c.text = "body"
+        tryVerify(function () { return fake.last("draft_save") !== null }, 3000)
+        var d = fake.last("draft_save")
+        compare(d.args[1], "Keys"); compare(d.args[2], "body")
+        var c2 = make({ kind: "thread", board: "b1" })
+        c2.store.drafts = [{ key: d.args[0], title: "Keys", text: "body", at: 1 }]
+        compare(c2.title, "Keys"); compare(c2.text, "body")
     }
 
     function test_draft_not_restored_over_typing() {

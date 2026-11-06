@@ -741,8 +741,8 @@ impl Forum {
 
     // ---- drafts and outbox ----
 
-    pub fn draft_save(&mut self, key: &str, text: &str) -> R {
-        self.ob.set_draft(key.trim(), "", text, "", now_ms()).map_err(rej)?;
+    pub fn draft_save(&mut self, key: &str, title: &str, text: &str) -> R {
+        self.ob.set_draft(key.trim(), title, text, "", now_ms()).map_err(rej)?;
         self.commit()?;
         Ok(json!({}))
     }
@@ -878,7 +878,7 @@ pub(crate) mod tests {
         }
         assert_eq!(changes(&mut c, &r1), (r1.clone(), vec![]));
         // A draft save alone marks only drafts.
-        j(c.draft_save("k".into(), "typing".into()));
+        j(c.draft_save("k".into(), "".into(), "typing".into()));
         assert_eq!(changes(&mut c, &r1).1, ["drafts"]);
         let (r2, _) = changes(&mut c, &r1);
         j(c.reply_create(acct, board.clone(), thread.clone(), String::new(), "re".into(), who("uid", "", false), String::new()));
@@ -900,7 +900,7 @@ pub(crate) mod tests {
         assert_eq!(dirty, ALL);
         assert_eq!(forum_ring_len(&c), RING);
         // Within the ring it is a precise list; a rev from the future (after a restart) is all.
-        j(c.draft_save("k".into(), "x".into()));
+        j(c.draft_save("k".into(), "".into(), "x".into()));
         assert_eq!(changes(&mut c, &r1).1, ["drafts"]);
         assert_eq!(changes(&mut c, "999999999").1, ALL);
         assert_eq!(changes(&mut c, "junk").1, ALL);
@@ -971,7 +971,7 @@ pub(crate) mod tests {
             (acct, board, thread) = setup(&mut c);
             j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "kept".into(), who("alias", "Moss", true), String::new()));
             settle(&mut c);
-            j(c.draft_save("d1".into(), "half written".into()));
+            j(c.draft_save("d1".into(), "A title".into(), "half written".into()));
             j(c.account_rotate(acct.clone()));
         }
         let mut c = open(&d);
@@ -980,6 +980,7 @@ pub(crate) mod tests {
         let t = j(c.thread_view(thread.clone()));
         assert_eq!(t["replies"][0]["post"]["text"], "kept");
         assert_eq!(j(c.drafts_list())["drafts"][0]["text"], "half written");
+        assert_eq!(j(c.drafts_list())["drafts"][0]["title"], "A title");
         assert_eq!(j(c.outbox_list())["entries"].as_array().unwrap().len(), 3);
         // Still able to post (the account and the clock came back).
         j(c.reply_create(acct, board, thread.clone(), String::new(), "again".into(), who("uid", "", false), String::new()));
@@ -1061,7 +1062,7 @@ pub(crate) mod tests {
         let d = Dir::new("draftid");
         let mut c = open(&d);
         let (acct, board, thread) = setup(&mut c);
-        j(c.draft_save("d1".into(), "typed".into()));
+        j(c.draft_save("d1".into(), "".into(), "typed".into()));
         let uid = who("uid", "", false);
         let a = j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "typed".into(), uid.clone(), "d1".into()));
         let b = j(c.reply_create(acct, board, thread.clone(), String::new(), "typed".into(), uid, "d1".into()));
