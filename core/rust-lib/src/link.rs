@@ -1,10 +1,11 @@
 //! Delivery link glue: moves bytes between `cairn_logic` and Delivery. All rules live in the
 //! logic crate. Adapted from Pukaar's `create_and_listen`, `delivered`, `flush` and `advance`.
 
-use cairn_logic::{delivery_cfg, err_json, State, Step, DEFAULT_TOPIC};
+use cairn_logic::store::{self, STORE_PEERS};
+use cairn_logic::{delivery_cfg, err_json, Stage, State, Step, DEFAULT_TOPIC, TOPIC_PREFIX};
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn shared() -> MutexGuard<'static, State> {
     static S: OnceLock<Mutex<State>> = OnceLock::new();
@@ -57,8 +58,51 @@ pub fn send_test(topic: &str, text: &str) -> String {
     }
 }
 
+/// All store queries of one call stop starting new Delivery calls after this long.
+const STORE_BUDGET: Duration = Duration::from_secs(40);
+
+/// Catch-up: asks the Store peers (in order, first to answer wins) for messages on `topic` since
+/// `since_ms`, at most `limit`. They land in the `poll` queue as `source: "store"`, deduped by hash.
+pub fn store_query(topic: &str, since_ms: i64, limit: i64) -> String {
+    tick();
+    if !topic.starts_with(TOPIC_PREFIX) {
+        return err_json("invalid", &format!("topic must start with {TOPIC_PREFIX}"));
+    }
+    let stage = shared().stage();
+    if stage != Stage::Ready {
+        return err_json("offline", &format!("link is {stage:?}"));
+    }
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let since = store::clamp_since(since_ms, now);
+    let t0 = Instant::now();
+    let mut tried = vec![];
+    for peer in STORE_PEERS {
+        let r = store::run(topic, since, limit.max(1) as usize, |q| {
+            if t0.elapsed() > STORE_BUDGET {
+                return Err("budget used up".into());
+            }
+            io::store_query(q, peer)
+        });
+        match r {
+            Ok(run) => {
+                let fetched = run.msgs.len();
+                let mut s = shared();
+                let queued = run.msgs.into_iter().filter(|m| s.receive(m.clone())).count();
+                return json!({ "ok": true, "peer": peer, "pages": run.pages, "fetched": fetched,
+                    "queued": queued, "truncated": run.truncated, "tried": tried })
+                .to_string();
+            }
+            Err(e) => tried.push(json!({ "peer": peer, "error": e })),
+        }
+    }
+    json!({ "ok": false, "error": { "code": "store", "message": "no Store peer answered" }, "tried": tried }).to_string()
+}
+
 #[cfg(test)]
 mod io {
+    pub fn store_query(_: &str, _: &str) -> Result<serde_json::Value, String> {
+        Err("no Delivery under cargo test".into())
+    }
     pub fn create(_: &str) -> Result<(), String> {
         Err("no Delivery under cargo test".into())
     }
@@ -166,6 +210,24 @@ mod io {
             "subscribe",
             modules().delivery_module.subscribe_with_timeout(topic, DELIVERY_TIMEOUT),
         )
+    }
+
+    /// One Store query against `peer`. Returns the response JSON (`StoreQueryResponseHex`).
+    pub fn store_query(query: &str, peer: &str) -> Result<Value, String> {
+        let t = cairn_logic::store::QUERY_TIMEOUT_MS;
+        let v = delivered(
+            "storeQuery",
+            modules().delivery_module.store_query_with_timeout(
+                query,
+                peer,
+                t,
+                DELIVERY_TIMEOUT + Duration::from_millis(t as u64),
+            ),
+        )?;
+        match v {
+            Value::String(s) => serde_json::from_str(&s).map_err(|e| format!("storeQuery: bad reply: {e}")),
+            v => Ok(v),
+        }
     }
 
     /// Returns the request id.

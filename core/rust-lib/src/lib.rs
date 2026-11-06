@@ -15,6 +15,11 @@ pub trait CairnCoreModule: Send + 'static {
     /// Sends `text` on `topic` (it must start with `/cairn/1/`). Returns `{"ok":true,"request_id":R}`,
     /// or an error with code `invalid`, `offline` or `internal`. The send states show in `poll`.
     fn send_test(&mut self, topic: String, text: String) -> String;
+    /// Catch-up from the Store peers: messages on `topic` sent since `since_ms` (Unix ms, looks back at
+    /// most 48 h), at most `limit` (at most 500, paged by 100). They arrive in `poll` as `source: "store"`.
+    /// Returns `{"ok":true,"peer","pages","fetched","queued","truncated","tried":[]}`, or an error with
+    /// code `invalid`, `offline` or `store` (no peer answered; `tried` says why).
+    fn store_query(&mut self, topic: String, since_ms: i64, limit: i64) -> String;
     /// Link state, our send states and the messages received since the last poll (the queue is drained).
     /// `{"ok":true,"link","connection","preset","topic","link_error","send_error","sends":[],"messages":[]}`.
     fn poll(&mut self) -> String;
@@ -51,6 +56,10 @@ impl CairnCoreModule for Cairn {
 
     fn poll(&mut self) -> String {
         link::poll()
+    }
+
+    fn store_query(&mut self, topic: String, since_ms: i64, limit: i64) -> String {
+        link::store_query(&topic, since_ms, limit)
     }
 }
 
