@@ -149,8 +149,10 @@ QtObject {
         if (!n) return "connecting"
         var conn = n.connection || ""
         if (n.link === "Ready") {
-            if (/^disconnect/i.test(conn) || n.send_error) return "offline"
-            if (/connected/i.test(conn)) return catching ? "catchingUp" : "online"
+            // Real Delivery strings, passed through by link.rs (docs: logos-delivery-module query-node):
+            // "Disconnected" | "PartiallyConnected" | "Connected"; null until the first event.
+            if (conn === "Disconnected" || n.send_error) return "offline"
+            if (conn === "Connected" || conn === "PartiallyConnected") return catching ? "catchingUp" : "online"
             return "connecting"
         }
         return n.link === "Down" && n.link_error ? "offline" : "connecting"

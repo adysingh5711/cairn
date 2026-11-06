@@ -111,6 +111,9 @@ TestCase {
         compare(store.deriveLink({ link: "Ready", connection: "PartiallyConnected" }, false), "online")
         compare(store.deriveLink({ link: "Ready", connection: "Connected" }, true), "catchingUp")
         compare(store.deriveLink({ link: "Ready", connection: "Connected", send_error: "x" }, false), "offline")
+        compare(store.deriveLink({ link: "Ready", connection: "Connected" }, false), "online")
+        compare(store.deriveLink({ link: "Ready" }, false), "connecting")
+        compare(store.deriveLink({ link: "Ready", connection: "garbage" }, false), "connecting")
     }
 
     function test_catch_up_follows_storage_counter() {
