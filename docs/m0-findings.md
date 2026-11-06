@@ -69,3 +69,23 @@ Date: 2026-11-06. Check: `scripts/storage-two-node.sh`. Result: PASS three times
 - Upload a snapshot only after the node announces an address (poll the module's `debug`, or wait about 45 s after start), and treat the first fetch of a new joiner as a retry loop with the 60 s fallback to `Have`-driven re-sends from 6.2.
 - A snapshot is fetchable only while its uploader, or a node that fetched it, is online. Re-upload refreshes the 30 d expiry. Run at least one volunteer node that fetches each new `SnapshotRef`.
 - The script gives each node its own `HOME`, because `init` writes `$HOME/.logos_storage/config.json`. The wrapper restores that file after `init`, but a second Basecamp profile can still race it.
+
+# M0-g: Snapshot layer (daily snapshots and the history node)
+
+Date: 2026-11-06. Check: `scripts/snapshot-e2e.sh` (RUNS=1 so far), unit tests in `core/rust-lib` (39) and `core/rust-lib/logic` (118).
+
+## What was built
+- `logic/src/snapshot.rs`: a snapshot is the signed event bytes of one board and one UTC day, plus the board's `BoardCreate`, in one postcard bundle of at most 1 MiB (newest first, deterministic, sha256). `open` refuses oversize input, a wrong sha256 or size, trailing bytes, duplicates, a wrong count and bomb lengths. The caller then sends every event through `Replica::insert` (signature, proof-of-work, caps) and drops an event that is not from that board and day.
+- `net.rs`: one snapshot for each board and day (`budget.rs`: `try_snapshot`, 12 an hour, ref intake limit). A node waits 30 s to 5 min, hears no ref for that day, uploads on a worker thread (`store_blob::submit_put`) and announces `SnapshotRef` on `/cairn/1/idx/proto`. A node with an empty replica at start (or `history_node` on) downloads every ref it hears, one at a time, with retry from 15 s up to 10 min. A node with history checks a ref only when its own wait is over, so a bogus ref cannot silence it for good. `network_status` has `snapshot_state`, `snapshot_error` and `snapshots`.
+- Test flags: `CAIRN_SNAPSHOT_ONLY=1` (index topic only: no Delivery history), `CAIRN_SNAPSHOT_DELAY_MS`.
+
+## Real run (logos.dev, one run, 2026-11-06)
+- A: Ready in 7 s, board and thread sent, snapshot uploaded and announced 42 s after start (Storage cold start), Storage address after 72 s.
+- B (fresh, snapshot only, A online): recovered the board and the thread from the snapshot alone in 263 s from its start. PASS. Most of the time went to refs of other boards and of the earlier test run whose holders were gone: each failed download waits up to 60 s. Fix made after the run: fewest failures first (`Fetch the refs with fewest failures first`). Not run again.
+- C (history node, snapshot only): fetched the snapshot in 265 s. PASS.
+- D (fresh, snapshot only) with A and B stopped and only C online: FAIL. `downloadToUrl: Failed to start download` for 420 s (the manifest was not found). So C did not serve the blob that it had downloaded.
+
+## Open problem
+- `downloadToUrl` to a file probably does not keep the blocks in the node store, so a downloaded blob is not re-advertised. The storage_module has `fetch(cid, bool, bool)` and `exists(cid)`. The history node probably must call `fetch`. Not tried: out of time. Until then, only the node that uploaded a snapshot is a proven holder. The spike finding "a second node must have fetched it first" is not yet proven.
+- Runs 2 and 3 of `scripts/snapshot-e2e.sh` were not done.
+- Refs are in memory: a restart hears them again. A flood of fake refs for today can push out older real ones (1 per 5 s intake).
