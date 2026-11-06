@@ -30,6 +30,9 @@ const SUBSCRIBE_RETRY_MS: u64 = 10_000;
 const SEEN_SAVE_MS: u64 = 30_000;
 const LAST_SEEN: &str = "last_seen.json";
 
+/// At most this many Have answers wait at once (each holds at most `MAX_ANSWER_EVENTS` ids).
+const MAX_PENDING: usize = 16;
+
 /// What the glue needs from the Delivery link. `link::Live` is the real one; tests use a fake bus.
 pub trait Wirelink {
     fn ready(&mut self) -> bool;
@@ -53,8 +56,18 @@ struct Bad {
     full: u64,
 }
 
+/// A Have answer in its random wait: the ids of our events that the peer lacks, in clock order.
+/// An event of the list that shows up live from another peer is taken off, so one answerer does the work.
+struct Pending {
+    topic: String,
+    day: u32,
+    ids: Vec<Id>,
+    due: u64,
+}
+
 pub struct Net {
     budget: Budget,
+    pending: Vec<Pending>,
     subscribed: HashSet<String>,
     sub_retry: u64,
     boards: BTreeSet<Id>,
@@ -85,6 +98,7 @@ impl Net {
         let last_seen = std::fs::read(dir.join(LAST_SEEN)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or(0);
         Net {
             budget: Budget::new(now),
+            pending: vec![],
             subscribed: HashSet::new(),
             sub_retry: 0,
             boards: BTreeSet::new(),
@@ -221,6 +235,7 @@ impl Forum {
             self.net_receive(link, &m.topic, &m.payload, false, now);
         }
         self.net_scan_boards();
+        self.net_answer(link, now);
         // 3. send results
         for (id, st) in link.take_outcomes() {
             let Some(key) = self.net.routes.remove(&id) else { continue };
@@ -344,7 +359,7 @@ impl Forum {
             Err(_) => self.net.bad.malformed += 1,
             Ok(Wire::Event(b)) => self.net_event(topic, &b, store, now),
             Ok(Wire::Digest { days, .. }) => self.net_digest(link, topic, &days, now),
-            Ok(Wire::Have { day, ids, .. }) => self.net_have(link, topic, day, &ids, now),
+            Ok(Wire::Have { day, ids, .. }) => self.net_have(topic, day, &ids, now),
             Ok(Wire::SnapshotRef { .. }) => {} // Storage snapshots: M4
         }
     }
@@ -359,6 +374,10 @@ impl Forum {
             return self.net.bad.wrong_topic += 1;
         }
         if self.replica.get(&ev.id).is_some() {
+            if !store {
+                // A peer sent it live: whoever asked for it has it. Our answer for it is not needed.
+                self.net.pending.iter_mut().filter(|p| p.topic == topic).for_each(|p| p.ids.retain(|i| *i != ev.id));
+            }
             return;
         }
         if self.net.budget.admit(&ev.pubkey, &ev.u.board, now).is_err() {
@@ -383,9 +402,15 @@ impl Forum {
     }
 
     /// A peer's digest: note a match (we stay quiet), and ask for the days where it has more or other.
+    /// Unsigned, so the intake limit comes before any work on it.
+    // ponytail: the digest scans the whole replica; the intake limit (about 0.5 per s per topic) bounds it.
+    // A cached digest per topic is the upgrade if boards get very large.
     fn net_digest(&mut self, link: &mut dyn Wirelink, topic: &str, theirs: &Digest, now: u64) {
-        let ours = sync::digest(self.on_topic(topic), now);
         let b = self.net.bucket(topic);
+        if !self.net.budget.allow_digest_in(b, now) {
+            return;
+        }
+        let ours = sync::digest(self.on_topic(topic), now);
         self.net.budget.heard(b, theirs, &ours, now);
         for d in sync::days_to_ask(&ours, theirs) {
             if self.net.budget.try_have(b, d, now) {
@@ -395,13 +420,37 @@ impl Forum {
         }
     }
 
-    /// A peer lists what it has for a day: send what it lacks, within the answer budget.
-    fn net_have(&mut self, link: &mut dyn Wirelink, topic: &str, day: u32, ids: &[[u8; 8]], now: u64) {
-        let list: Vec<Vec<u8>> = sync::missing_for(self.on_topic(topic), day, ids).iter().map(|e| e.bytes.clone()).collect();
-        let bytes = list.iter().map(Vec::len).sum();
-        let k = self.net.budget.try_answer(list.len(), bytes, now);
-        for b in list.into_iter().take(k) {
-            self.net_publish(link, topic, &Wire::Event(b));
+    /// A peer lists what it has for a day (unsigned). Cheap checks first: the intake limit and the
+    /// answer budget, before any scan. Then the ids of what it lacks (at most 50) wait a random
+    /// 0 to 3 s in `pending`, so that peers do not all answer the same Have.
+    fn net_have(&mut self, topic: &str, day: u32, ids: &[[u8; 8]], now: u64) {
+        let b = self.net.bucket(topic);
+        if !self.net.budget.allow_have_in(b, now) {
+            return;
+        }
+        if self.net.pending.len() >= MAX_PENDING || self.net.pending.iter().any(|p| p.topic == topic && p.day == day) {
+            return;
+        }
+        let missing: Vec<Id> = sync::missing_for(self.on_topic(topic), day, ids).iter().take(budget::MAX_ANSWER_EVENTS).map(|e| e.id).collect();
+        if !missing.is_empty() {
+            self.net.pending.push(Pending { topic: topic.into(), day, ids: missing, due: now + budget::answer_wait(rand()) });
+        }
+    }
+
+    /// Answers whose wait is over: send the events nobody else sent, within the answer budget.
+    fn net_answer(&mut self, link: &mut dyn Wirelink, now: u64) {
+        if self.net.pending.iter().all(|p| p.due > now) {
+            return;
+        }
+        let (due, wait): (Vec<_>, Vec<_>) = std::mem::take(&mut self.net.pending).into_iter().partition(|p| p.due <= now);
+        self.net.pending = wait;
+        for p in due {
+            let list: Vec<Vec<u8>> = p.ids.iter().filter_map(|id| self.replica.get(id)).map(|e| e.bytes.clone()).collect();
+            let bytes = list.iter().map(Vec::len).sum();
+            let k = self.net.budget.try_answer(list.len(), bytes, now);
+            for b in list.into_iter().take(k) {
+                self.net_publish(link, &p.topic, &Wire::Event(b));
+            }
         }
     }
 
@@ -430,6 +479,7 @@ impl Forum {
             "sent": c.sent, "deferred": c.deferred, "received": c.received, "received_store": self.net.received_store,
             "suppressed": c.suppressed,
             "dropped": {
+                "intake": c.dropped_intake,
                 "key": c.dropped_key, "board": c.dropped_board, "global": c.dropped_global,
                 "bad_sig": self.net.bad.sig, "bad_pow": self.net.bad.pow, "malformed": self.net.bad.malformed,
                 "wrong_topic": self.net.bad.wrong_topic, "full": self.net.bad.full,
@@ -695,6 +745,79 @@ mod tests {
 
     fn hex_id(s: &str) -> Id {
         sync::topic_board(&format!("/cairn/1/{s}/proto")).unwrap()
+    }
+
+    fn thread_day(n: &Node) -> u32 {
+        let g = forum::lock(&n.c.f);
+        let x = g.as_ref().unwrap().replica.iter().find(|e| matches!(e.u.body, Body::Thread { .. })).map(sync::day).unwrap();
+        x
+    }
+
+    fn events_sent(bus: &Arc<Mutex<Bus>>, from: usize) -> usize {
+        bus.lock().unwrap().sent.iter().filter(|(n, _, w)| *n == from && matches!(w, Wire::Event(_))).count()
+    }
+
+    #[test]
+    fn forged_have_and_digest_floods_are_capped_and_leave_the_own_post_budget_alone() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let mut a = node(&bus, "flood-a");
+        let mut t = start_time();
+        let (acct, board) = account_board(&mut a);
+        j(a.c.thread_create(acct.clone(), board.clone(), "Real".into(), "ok".into(), who("uid", "", false), String::new()));
+        settle(&mut a.c);
+        run(&mut [&mut a], &mut t, 6);
+        let (topic, day) = (sync::board_topic(&hex_id(&board)), thread_day(&a));
+        let before = bus.lock().unwrap().sent.len();
+        // 5 minutes: every second 20 forged Have (a peer that has nothing) and 20 forged Digest (other contents)
+        let have = Wire::Have { bucket: 0, day, ids: vec![] }.encode().unwrap();
+        for i in 0..300u32 {
+            let digest = Wire::Digest { bucket: 0, days: vec![(sync::today(t) - i % 40, 7, [i as u8; 8])] }.encode().unwrap();
+            for k in 0..20 {
+                let mut g = bus.lock().unwrap();
+                g.inbox[0].push(Msg { hash: format!("h{i}-{k}"), topic: topic.clone(), payload: have.clone(), source: "live".into(), ts: 0 });
+                g.inbox[0].push(Msg { hash: format!("d{i}-{k}"), topic: topic.clone(), payload: digest.clone(), source: "live".into(), ts: 0 });
+            }
+            run(&mut [&mut a], &mut t, 1);
+        }
+        let s = a.status();
+        let (dropped, deferred) = (s["counters"]["dropped"]["intake"].as_u64().unwrap(), s["counters"]["deferred"].as_u64().unwrap());
+        assert!(dropped > 5_000 && deferred > 5_000, "{s}"); // 12,000 forged messages, almost all refused before any work
+        // what the flood made us publish: events and Have, at most 40 in 10 min
+        let served = bus.lock().unwrap().sent.iter().skip(before).filter(|(_, _, w)| matches!(w, Wire::Event(_) | Wire::Have { .. })).count();
+        assert!(served <= 40, "served {served}");
+        // the own-post ceiling holds only our own digests, and our own posts still go out at once
+        let used = forum::lock(&a.c.f).as_mut().unwrap().net.budget.published_recent(t);
+        assert!(used < 20, "ceiling used {used}");
+        for n in 0..3 {
+            j(a.c.thread_create(acct.clone(), board.clone(), format!("Mine {n}"), "still posting".into(), who("uid", "", false), String::new()));
+        }
+        settle(&mut a.c);
+        run(&mut [&mut a], &mut t, 20);
+        assert!(a.outbox().iter().all(|e| e["state"] == "sent"), "{:?}", a.outbox());
+        assert_eq!(a.threads(&board), 4);
+    }
+
+    #[test]
+    fn two_peers_that_hold_the_same_events_answer_one_have_only_once() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let (mut a, mut c) = (node(&bus, "one-a"), node(&bus, "one-c"));
+        let mut t = start_time();
+        let (acct, board) = account_board(&mut a);
+        j(a.c.thread_create(acct, board.clone(), "Real".into(), "ok".into(), who("uid", "", false), String::new()));
+        settle(&mut a.c);
+        run(&mut [&mut a, &mut c], &mut t, 8);
+        assert_eq!(c.threads(&board), 1);
+        let (topic, day) = (sync::board_topic(&hex_id(&board)), thread_day(&a));
+        let before = (events_sent(&bus, 0), events_sent(&bus, 1));
+        // a peer that has nothing asks, and both of them hear it
+        let have = Wire::Have { bucket: 0, day, ids: vec![] }.encode().unwrap();
+        for n in 0..2 {
+            let m = Msg { hash: "ask".into(), topic: topic.clone(), payload: have.clone(), source: "live".into(), ts: 0 };
+            bus.lock().unwrap().inbox[n].push(m);
+        }
+        run(&mut [&mut a, &mut c], &mut t, 6);
+        let sent = (events_sent(&bus, 0) - before.0) + (events_sent(&bus, 1) - before.1);
+        assert_eq!(sent, 1, "both answered");
     }
 
     #[test]

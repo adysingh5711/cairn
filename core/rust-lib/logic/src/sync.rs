@@ -12,7 +12,7 @@ use crate::event::{Body, Event, Id};
 use crate::hlc;
 use crate::outbox::SendError;
 use crate::wire::MAX_DAYS;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub const DIR_TOPIC: &str = "/cairn/1/dir/proto";
 const DAY_MS: u64 = 86_400_000;
@@ -96,6 +96,7 @@ pub fn have_ids<'a>(events: impl Iterator<Item = &'a Event>, day_: u32, max: usi
 
 /// Our events on `day` that `theirs` does not list, parents first (clock order).
 pub fn missing_for<'a>(events: impl Iterator<Item = &'a Event>, day_: u32, theirs: &[[u8; 8]]) -> Vec<&'a Event> {
+    let theirs: HashSet<[u8; 8]> = theirs.iter().copied().collect();
     let mut v: Vec<&Event> = events.filter(|e| day(e) == day_ && !theirs.contains(&id8(e))).collect();
     v.sort_by_key(|e| (e.u.hlc, e.id));
     v

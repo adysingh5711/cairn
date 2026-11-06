@@ -72,7 +72,7 @@ pub trait CairnCoreModule: Send + 'static {
 
     /// The Network page: `{"ok":true,"link","connection","preset","link_error","send_error","peers":null,"topics":[],
     /// "boards","last_seen" (Unix ms),"outbox_pending","counters":{sent,deferred,received,received_store,suppressed,
-    /// dropped:{key,board,global,bad_sig,bad_pow,malformed,wrong_topic,full}},"store_error","net_error"}`.
+    /// dropped:{key,board,global,intake,bad_sig,bad_pow,malformed,wrong_topic,full}},"store_error","net_error"}`.
     fn network_status(&mut self) -> String;
 
     /// What changed since `since_rev` (a `rev` from an earlier answer; empty means never). Cheap: no view is built,

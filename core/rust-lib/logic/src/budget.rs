@@ -1,8 +1,12 @@
 //! Flood control (architecture 5.6 and 6.4). Pure: time is a `now` in milliseconds and randomness
-//! is an `r` the caller passes in, so tests drive both. Send side: post, digest, have, answer,
-//! re-serve and store-query budgets under one publish ceiling. Receive side: per-key, per-board
-//! and global caps (over-cap events are dropped and counted). Digest suppression adapts Pukaar's
-//! `should_answer` idea (fewer copies of the same repair), but by what we heard, not by election.
+//! is an `r` the caller passes in, so tests drive both. Send side: post, digest and re-serve
+//! budgets under one publish ceiling (60 per 10 min). Messages that a peer's unsigned Digest or
+//! Have makes us send (Have, answers) use their own `serve` window (40 per 10 min), so forged
+//! requests can never use up the room for our own posts. The two windows together stay inside the
+//! RLN budget of 100 per 600 s. Intake of Digest and Have messages is rate-limited per topic and
+//! globally before any work is done. Receive side: per-key, per-board and global caps (over-cap
+//! events are dropped and counted). Digest suppression adapts Pukaar's `should_answer` idea (fewer
+//! copies of the same repair), but by what we heard, not by election.
 
 use std::collections::{HashMap, VecDeque};
 
@@ -14,8 +18,18 @@ const MIN: u64 = 60 * SEC;
 pub const POST_BURST: f64 = 3.0;
 pub const POST_EVERY_MS: f64 = 5000.0;
 pub const POST_PER_10MIN: u32 = 20;
-/// Every message we publish counts here, whatever its kind (the RLN budget is 100 per 600 s).
+/// Own posts, scheduled digests and re-serves count here (the RLN budget is 100 per 600 s).
 pub const CEILING_PER_10MIN: u32 = 60;
+/// Have messages and answers that peers' requests cause. The rest of the 100 per 600 s.
+pub const SERVE_PER_10MIN: u32 = 40;
+/// Incoming Digest, per topic: burst 8, then 1 per 2 s. Global: burst 40, then 4 per s.
+pub const DIGEST_IN_TOPIC: (f64, f64) = (8.0, 0.5);
+pub const DIGEST_IN_GLOBAL: (f64, f64) = (40.0, 4.0);
+/// Incoming Have, per topic: burst 5, then 1 per 5 s. Global: burst 10, then 1 per 2 s.
+pub const HAVE_IN_TOPIC: (f64, f64) = (5.0, 0.2);
+pub const HAVE_IN_GLOBAL: (f64, f64) = (10.0, 0.5);
+/// A Have answer waits a random 0 to 3 s, and is dropped if a peer sends the events first.
+pub const ANSWER_WAIT_MS: u64 = 3 * SEC;
 pub const DIGEST_IDLE_MS: u64 = 300 * SEC;
 pub const DIGEST_ACTIVE_MS: u64 = 120 * SEC;
 /// A bucket is active for this long after its last new event.
@@ -148,6 +162,34 @@ pub struct Counters {
     pub dropped_global: u64,
     /// Digests we skipped because a peer's matching digest was fresh.
     pub suppressed: u64,
+    /// Incoming Digest or Have messages ignored by the intake limits.
+    pub dropped_intake: u64,
+}
+
+/// Intake limit of one kind of unsigned message: a bucket per topic and one for all topics.
+struct Intake {
+    topic: (f64, f64),
+    per: HashMap<u8, Bucket>,
+    global: Bucket,
+}
+
+impl Intake {
+    fn new(topic: (f64, f64), global: (f64, f64), now: u64) -> Self {
+        Intake { topic, per: HashMap::new(), global: Bucket::new(global.0, global.1, now) }
+    }
+
+    /// The global bucket is charged only when the topic's bucket lets the message through.
+    fn take(&mut self, bucket: u8, now: u64) -> bool {
+        let (cap, rate) = self.topic;
+        let t = self.per.entry(bucket).or_insert_with(|| Bucket::new(cap, rate, now));
+        t.available(now) >= 1.0 && self.global.available(now) >= 1.0 && t.take(1.0, now) && self.global.take(1.0, now)
+    }
+}
+
+/// Random wait before a Have answer (0 to `ANSWER_WAIT_MS`), so peers do not all answer at once.
+#[must_use]
+pub fn answer_wait(r: u64) -> u64 {
+    r % (ANSWER_WAIT_MS + 1)
 }
 
 #[derive(Default)]
@@ -164,6 +206,9 @@ pub struct Budget {
     ceiling: Window,
     answer: Bucket,
     answer_bytes: Bucket,
+    serve: Window,
+    digest_in: Intake,
+    have_in: Intake,
     reserve: Window,
     store: Window,
     have: HashMap<(u8, u32), u64>,
@@ -183,6 +228,9 @@ impl Budget {
             ceiling: Window::new(CEILING_PER_10MIN, 10 * MIN),
             answer: Bucket::new(1.0, 1000.0 / ANSWER_EVERY_MS, now),
             answer_bytes: Bucket::new(ANSWER_BYTES_PER_MIN, ANSWER_BYTES_PER_MIN / 60.0, now),
+            serve: Window::new(SERVE_PER_10MIN, 10 * MIN),
+            digest_in: Intake::new(DIGEST_IN_TOPIC, DIGEST_IN_GLOBAL, now),
+            have_in: Intake::new(HAVE_IN_TOPIC, HAVE_IN_GLOBAL, now),
             reserve: Window::new(RESERVE_PER_MIN, MIN),
             store: Window::new(STORE_QUERIES_PER_HOUR, 60 * MIN),
             have: HashMap::new(),
@@ -256,20 +304,41 @@ impl Budget {
         true
     }
 
-    /// Have for `(bucket, day)`: at most one per 60 s.
+    /// A peer's Digest arrived on `bucket`: process it? Call this before any work on it.
+    pub fn allow_digest_in(&mut self, bucket: u8, now: u64) -> bool {
+        let ok = self.digest_in.take(bucket, now);
+        self.counters.dropped_intake += u64::from(!ok);
+        ok
+    }
+
+    /// A peer's Have arrived on `bucket`: look at it? Call this before any work on it. When our
+    /// answer budget is empty anyway, the answer is not worth computing, so this says no too.
+    pub fn allow_have_in(&mut self, bucket: u8, now: u64) -> bool {
+        if self.serve.room(now) == 0 || self.answer.available(now) < 1.0 || self.answer_bytes.available(now) < 1.0 {
+            self.counters.deferred += 1;
+            return false;
+        }
+        let ok = self.have_in.take(bucket, now);
+        self.counters.dropped_intake += u64::from(!ok);
+        ok
+    }
+
+    /// Have for `(bucket, day)`: at most one per 60 s, from the serve window (a peer's Digest asked for it).
     pub fn try_have(&mut self, bucket: u8, day: u32, now: u64) -> bool {
         let fresh = self.have.get(&(bucket, day)).is_none_or(|t| now.saturating_sub(*t) >= HAVE_EVERY_MS);
-        if !fresh || self.ceiling.room(now) == 0 {
+        if !fresh || self.serve.room(now) == 0 {
             self.counters.deferred += 1;
             return false;
         }
         self.have.insert((bucket, day), now);
-        self.publish(now, 1);
+        self.serve.add(now, 1);
+        self.counters.sent += 1;
         true
     }
 
     /// An answer of `n` events totalling `bytes`. Returns how many to send now (0 means none):
-    /// at most 50, within the byte budget and the publish ceiling, one answer per 10 s. The caller
+    /// at most 50, within the byte budget and the serve window (not the publish ceiling, so
+    /// answers never take room from our own posts), one answer per 10 s. The caller
     /// sends the first k events and drops the rest (the next Digest asks again).
     pub fn try_answer(&mut self, n: usize, bytes: usize, now: u64) -> usize {
         if n == 0 {
@@ -277,13 +346,14 @@ impl Budget {
         }
         let per_event = bytes as f64 / n as f64;
         let by_bytes = if per_event > 0.0 { (self.answer_bytes.available(now) / per_event) as usize } else { n };
-        let k = n.min(MAX_ANSWER_EVENTS).min(self.ceiling.room(now) as usize).min(by_bytes);
+        let k = n.min(MAX_ANSWER_EVENTS).min(self.serve.room(now) as usize).min(by_bytes);
         if k == 0 || !self.answer.take(1.0, now) {
             self.counters.deferred += 1;
             return 0;
         }
         self.answer_bytes.take(per_event * k as f64, now);
-        self.publish(now, k as u32);
+        self.serve.add(now, k as u32);
+        self.counters.sent += k as u64;
         k
     }
 
@@ -451,9 +521,10 @@ mod tests {
     #[test]
     fn answers_are_capped_by_count_rate_and_bytes() {
         let mut b = Budget::new(0);
-        assert_eq!(b.try_answer(80, 80 * 1000, 0), 50); // at most 50 events
-        assert_eq!(b.try_answer(10, 10_000, 5_000), 0); // one answer per 10 s
-        assert_eq!(b.try_answer(10, 10_000, 10_000), 10);
+        assert_eq!(b.try_answer(80, 80 * 1000, 0), 40); // the serve window (40 per 10 min) is under the 50 cap
+        assert_eq!(b.try_answer(10, 10_000, 10_000), 0); // the window is used up
+        assert_eq!(b.try_answer(10, 10_000, 10 * MIN), 10); // 10 min on
+        assert_eq!(b.try_answer(10, 10_000, 10 * MIN + 5_000), 0); // one answer per 10 s
         // 256 KiB per min: 50 events of 8 KiB is 400 KiB, so the byte budget cuts it
         let mut b = Budget::new(0);
         assert_eq!(b.try_answer(50, 50 * 8192, 0), 32);
@@ -461,21 +532,67 @@ mod tests {
     }
 
     #[test]
-    fn publish_ceiling_binds_every_kind_and_store_queries_do_not_count() {
+    fn publish_ceiling_binds_own_traffic_and_store_queries_do_not_count() {
         let mut b = Budget::new(0);
-        assert_eq!(b.try_answer(50, 50, 0), 50);
-        // 10 left under the ceiling: reserves use them up (20 per min allows it)
-        assert_eq!((0..20).filter(|_| b.try_reserve(1)).count(), 10);
-        assert!(!b.try_post(1) && !b.try_have(1, 1, 1) && !b.try_digest(1, 1, 0));
-        assert_eq!(b.try_answer(5, 5, 20_000), 0);
-        assert_eq!(b.published_recent(1), 60);
+        // 60 per 10 min: three re-serve rounds (20 per min) use it up
+        for m in 0..3 {
+            assert_eq!((0..25).filter(|_| b.try_reserve(m * MIN)).count(), 20);
+        }
+        assert!(!b.try_post(2 * MIN + 1) && !b.try_digest(1, 2 * MIN + 1, 0));
+        assert_eq!(b.published_recent(2 * MIN + 1), 60);
         assert!(b.try_store_query(1));
-        assert_eq!(b.published_recent(10 * MIN + 1), 0); // the window slides
-        assert!(b.try_post(10 * MIN + 1));
+        assert_eq!(b.published_recent(12 * MIN), 0); // the window slides
+        assert!(b.try_post(12 * MIN));
         for _ in 0..39 {
             assert!(b.try_store_query(2));
         }
         assert!(!b.try_store_query(2)); // 40 per hour
+    }
+
+    #[test]
+    fn forged_requests_never_take_room_from_own_posts() {
+        let mut b = Budget::new(0);
+        let (mut have_ok, mut digest_ok, mut served) = (0, 0, 0);
+        // 10 minutes of forged Have and Digest, 100 of each per second
+        for t in (0..10 * MIN).step_by(10) {
+            digest_ok += usize::from(b.allow_digest_in(1, t));
+            if b.allow_have_in(1, t) {
+                have_ok += 1;
+                served += b.try_answer(50, 50, t);
+                b.try_have(1, (t / 1000) as u32, t);
+            }
+        }
+        assert!(digest_ok <= 8 + 300 + 1, "digest intake {digest_ok}"); // burst 8, 0.5 per s
+        assert!(have_ok <= 5 + 120 + 1, "have intake {have_ok}"); // burst 5, 0.2 per s
+        assert!(served <= 40, "served {served}"); // the serve window
+        assert!(b.counters.dropped_intake > 50_000);
+        assert_eq!(b.published_recent(10 * MIN - 1), 0); // the own-post ceiling is untouched
+        assert_eq!((0..3).filter(|_| b.try_post(10 * MIN - 1)).count(), 3); // the full burst of own posts
+    }
+
+    #[test]
+    fn intake_charges_the_global_bucket_only_for_messages_it_lets_through() {
+        let mut b = Budget::new(0);
+        for _ in 0..8 {
+            assert!(b.allow_digest_in(1, 0));
+        }
+        for _ in 0..100 {
+            assert!(!b.allow_digest_in(1, 0)); // topic 1 is out of burst
+        }
+        for k in 2..6 {
+            for _ in 0..8 {
+                assert!(b.allow_digest_in(k, 0)); // 8 x 5 = 40: the global burst, still whole
+            }
+        }
+        assert!(!b.allow_digest_in(6, 0));
+        assert!(b.allow_digest_in(6, 250)); // 4 per s global
+    }
+
+    #[test]
+    fn answer_wait_is_zero_to_three_seconds() {
+        for r in [0, 1, 99, u64::MAX] {
+            assert!(answer_wait(r) <= 3_000);
+        }
     }
 
     #[test]
@@ -539,6 +656,11 @@ mod tests {
     //  - digests, network-wide, while idle (hour 2 after the 10 min active tail, 50 min):
     //    at most 8 buckets x 10 periods x 1.5 = 120 (the architecture says about 100 per hour)
     //  - no node publishes more than 20 + 8 x 30 x 1.5 messages in the whole run
+    // An attacker also sends every node 5 forged Have and 5 forged Digest per second for the whole
+    // run (forged requests are unsigned, so any peer can send them). On top of the bounds above:
+    //  - what the flood makes a node publish (answers, Have) never counts against the own-post
+    //    ceiling, so all 1,000 posts still go out, and stays at 40 per 600 s per node
+    //  - own traffic plus served traffic stays under the RLN budget of 100 per 600 s per node
     #[test]
     fn fifty_nodes_and_a_thousand_posts_stay_inside_the_budget() {
         const N: usize = 50;
@@ -565,6 +687,7 @@ mod tests {
             p.sort_unstable_by_key(|x| std::cmp::Reverse(x.0)); // pop() gives the earliest
         }
         let mut sent_at: Vec<Vec<u64>> = vec![vec![]; N];
+        let mut served_at: Vec<Vec<u64>> = vec![vec![]; N];
         let mut counts = [0u32; BUCKETS as usize];
         let (mut open_digests, mut active_digests, mut idle_digests, mut own_posts) = (0, 0, 0, vec![0; N]);
         for t in (0..120 * MIN).step_by(1000) {
@@ -609,6 +732,17 @@ mod tests {
                         }
                     }
                 }
+                for _ in 0..5 {
+                    let b = (next() % 8) as u8;
+                    let _ = nodes[i].allow_digest_in(b, t);
+                    if nodes[i].allow_have_in(b, t) {
+                        let k = nodes[i].try_answer(50, 50 * 500, t);
+                        served_at[i].extend(std::iter::repeat_n(t, k));
+                        if nodes[i].try_have(b, (next() % 45) as u32, t) {
+                            served_at[i].push(t);
+                        }
+                    }
+                }
             }
         }
         assert_eq!(own_posts.iter().sum::<u32>(), 1000);
@@ -624,6 +758,23 @@ mod tests {
                 assert!(hi - lo < 60, "node {i} sent more than 60 in 600 s");
             }
             assert!(sent_at[i].len() <= 20 + 8 * 30 * 3 / 2, "node {i}: {}", sent_at[i].len());
+            let mut lo = 0;
+            for hi in 0..served_at[i].len() {
+                while served_at[i][hi] - served_at[i][lo] >= 10 * MIN {
+                    lo += 1;
+                }
+                assert!(hi - lo < SERVE_PER_10MIN as usize, "node {i} served more than 40 in 600 s");
+            }
+            let mut all: Vec<u64> = sent_at[i].iter().chain(&served_at[i]).copied().collect();
+            all.sort_unstable();
+            let mut lo = 0;
+            for hi in 0..all.len() {
+                while all[hi] - all[lo] >= 10 * MIN {
+                    lo += 1;
+                }
+                assert!(hi - lo < 100, "node {i} published more than 100 in 600 s");
+            }
+            assert!(!served_at[i].is_empty(), "the flood should reach the serve window");
         }
         let suppressed: u64 = nodes.iter().map(|n| n.counters.suppressed).sum();
         eprintln!("open digests {open_digests}, active digests {active_digests}, idle digests {idle_digests}, suppressed {suppressed}");
