@@ -1,23 +1,24 @@
 //! Proof-of-work stamp (architecture 4.2): `leading_zero_bits(id) >= difficulty`. The nonce sits
 //! inside the signed payload, so a stamp cannot be reused on other content.
 
-use crate::event::{id_of, Event, Id, Kind, Unsigned};
+use crate::event::{id_of, Body, Event, Id, Unsigned, Who};
 use std::time::{Duration, Instant};
 
 /// Bits per kind. Starting table, a tuning knob: run `calibrate` on the target device.
-/// ponytail: Anonymous (21 bits) needs `Who`, which lives in the body and arrives with its schema;
-/// until then every Thread/Reply pays the Identified/Alias price.
+/// Anonymous posts pay more (architecture 4.2): no identity to rate-limit, so work stands in for it.
 pub const POST_BITS: u8 = 18;
+pub const ANON_BITS: u8 = 21;
 pub const BOARD_CREATE_BITS: u8 = 23;
 pub const EDIT_BITS: u8 = 14;
 
 #[must_use]
-pub fn difficulty(kind: Kind) -> u8 {
-    match kind {
-        Kind::BoardCreate => BOARD_CREATE_BITS,
-        Kind::Thread | Kind::Reply | Kind::Link => POST_BITS,
-        Kind::Edit | Kind::Retract => EDIT_BITS,
-        Kind::ModHide => 0,
+pub fn difficulty(body: &Body) -> u8 {
+    match body {
+        Body::BoardCreate { .. } => BOARD_CREATE_BITS,
+        Body::Thread { who: Who::Anonymous, .. } | Body::Reply { who: Who::Anonymous, .. } => ANON_BITS,
+        Body::Thread { .. } | Body::Reply { .. } | Body::Link { .. } => POST_BITS,
+        Body::Edit { .. } | Body::Retract { .. } => EDIT_BITS,
+        Body::ModHide { .. } => 0,
     }
 }
 
@@ -43,10 +44,14 @@ pub fn stamp(u: &mut Unsigned, bits: u8) {
     }
 }
 
-/// Does `e` meet its kind's difficulty, or the board's `min_pow` floor if that is higher?
+/// Does `e` meet its body's difficulty, or the board's `min_pow` floor if that is higher?
 #[must_use]
 pub fn verify(e: &Event, board_min_pow: u8) -> bool {
-    leading_zero_bits(&e.id) >= u32::from(difficulty(e.u.kind).max(board_min_pow))
+    leading_zero_bits(&e.id) >= u32::from(difficulty(&e.u.body).max(board_min_pow))
+}
+
+fn thread(who: Who) -> Body {
+    Body::Thread { title: String::new(), text: String::new(), who }
 }
 
 /// Mean time of `samples` stamps at `bits` on this device (tuning helper).
@@ -54,7 +59,7 @@ pub fn verify(e: &Event, board_min_pow: u8) -> bool {
 pub fn calibrate(bits: u8, samples: u32) -> Duration {
     let t = Instant::now();
     for i in 0..samples {
-        let mut u = Unsigned::new(Kind::Thread, [1; 32], [0; 32], None, u64::from(i), vec![]);
+        let mut u = Unsigned::new([1; 32], u64::from(i), thread(Who::Uid));
         stamp(&mut u, bits);
     }
     t.elapsed() / samples.max(1)
@@ -63,16 +68,20 @@ pub fn calibrate(bits: u8, samples: u32) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{decode, new_key, sign, ZERO};
+    use crate::event::{decode, new_key, sign};
 
-    fn u(kind: Kind) -> Unsigned {
-        Unsigned::new(kind, [9; 32], ZERO, None, 1, b"hi".to_vec())
+    fn hide() -> Unsigned {
+        Unsigned::new([9; 32], 1, Body::ModHide { target: [1; 32], reason: "hi".into() })
+    }
+
+    fn post(who: Who) -> Unsigned {
+        Unsigned::new([9; 32], 1, thread(who))
     }
 
     #[test]
     fn stamp_meets_bits_and_verify_agrees() {
         let k = new_key();
-        let mut x = u(Kind::ModHide);
+        let mut x = hide();
         stamp(&mut x, 12);
         let e = decode(&sign(&k, x).bytes).unwrap();
         assert!(leading_zero_bits(&e.id) >= 12);
@@ -84,13 +93,41 @@ mod tests {
     #[test]
     fn unstamped_post_fails_and_stamp_is_bound_to_content() {
         let k = new_key();
-        let unstamped = sign(&k, u(Kind::Thread));
+        let unstamped = sign(&k, post(Who::Uid));
         assert!(!verify(&unstamped, 0), "2^-18 chance of a false pass");
-        let mut x = u(Kind::ModHide);
+        let mut x = hide();
         stamp(&mut x, 12);
         let mut y = x.clone();
-        y.body = b"other".to_vec(); // same nonce, other content: a different id, so a different stamp
+        y.body = Body::ModHide { target: [1; 32], reason: "other".into() }; // same nonce, other content
         assert_ne!(id_of(&x), id_of(&y));
+    }
+
+    #[test]
+    fn anonymous_pays_more_than_identified_and_alias() {
+        let d = |who| difficulty(&thread(who));
+        assert_eq!(d(Who::Uid), POST_BITS);
+        assert_eq!(d(Who::Alias { name: "a".into(), show_uid: false }), POST_BITS);
+        assert_eq!(d(Who::Anonymous), ANON_BITS);
+        let reply = Body::Reply { thread: [1; 32], parent: None, text: String::new(), who: Who::Anonymous };
+        assert_eq!(difficulty(&reply), ANON_BITS);
+        assert_eq!(difficulty(&Body::BoardCreate { name: String::new(), description: String::new(), min_pow: 0, mods: vec![] }), BOARD_CREATE_BITS);
+    }
+
+    #[test]
+    fn anonymous_floor_is_enforced() {
+        let k = new_key();
+        // enough for a Uid post, not for an anonymous one: bump the nonce until it sits in [18, 21)
+        let mut x = post(Who::Anonymous);
+        stamp(&mut x, POST_BITS);
+        while leading_zero_bits(&id_of(&x)) >= u32::from(ANON_BITS) {
+            x.pow_nonce += 1;
+            stamp(&mut x, POST_BITS);
+        }
+        let low = sign(&k, x);
+        assert!(!verify(&low, 0), "18..20 bits must not pass the anonymous price");
+        let mut y = post(Who::Anonymous);
+        stamp(&mut y, ANON_BITS);
+        assert!(verify(&sign(&k, y), 0));
     }
 
     #[test]

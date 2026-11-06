@@ -4,7 +4,7 @@
 //!   id      = sha256(payload)
 //! The signature is checked over the received bytes BEFORE the payload is decoded, so no
 //! canonical re-encoding is needed. Adapted from Pukaar `pukaar_core/rust-lib/logic/src/event.rs`.
-//! `body` is opaque bytes here: each kind's schema (title, text, who, attachments) comes in a later slice.
+//! The body is a typed enum: its variant index is the kind (architecture 4.1).
 
 /// Re-exported so the module glue needs no direct ed25519 dependency.
 pub use ed25519_dalek::SigningKey;
@@ -27,39 +27,91 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
     Sha256::digest(data).into()
 }
 
-/// What the event does. The variant index is part of the wire format: append only.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Kind {
-    BoardCreate,
-    Thread,
-    Reply,
-    Edit,
-    Retract,
-    ModHide,
-    Link,
+/// Field caps in UTF-8 bytes (architecture 4.1). A cap is an inclusive maximum.
+pub const MAX_TITLE: usize = 200;
+pub const MAX_TEXT: usize = 6000;
+pub const MAX_ALIAS: usize = 40;
+pub const MAX_BOARD_NAME: usize = 64;
+pub const MAX_DESCRIPTION: usize = 500;
+pub const MAX_REASON: usize = 140;
+pub const MAX_MODS: usize = 8;
+pub const SIG_LEN: usize = 64;
+
+/// How a post shows its author (architecture 5.2). A display claim: the signing key does the work.
+/// `Uid` signs with the identified key (shown by fingerprint). `Alias{show_uid:true}` does too, so
+/// the alias links to that uid. `Alias{show_uid:false}` signs with a separate alias key, so the
+/// event holds no uid bytes. `Anonymous` signs with a one-time key and shows nothing.
+/// The variant index is part of the wire format: append only.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum Who {
+    Uid,
+    Alias { name: String, show_uid: bool },
+    Anonymous,
+}
+
+/// What the event does and carries. The variant index is the kind and is part of the wire format:
+/// append only. ponytail: no `attach` list yet (M4); adding it later changes the format.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+pub enum Body {
+    BoardCreate { name: String, description: String, min_pow: u8, mods: Vec<Key> },
+    Thread { title: String, text: String, who: Who },
+    Reply { thread: Id, parent: Option<Id>, text: String, who: Who },
+    /// Same author key as `target`.
+    Edit { target: Id, text: String },
+    /// Same author key as `target`.
+    Retract { target: Id },
+    /// Author must be in the board's mods.
+    ModHide { target: Id, reason: String },
+    /// `old` signs `DOMAIN_LINK || new_pub`; `old_sig` is exactly `SIG_LEN` bytes (serde has no
+    /// 64-byte arrays, so it is a Vec checked on decode).
+    Link { old: Key, old_sig: Vec<u8> },
+}
+
+impl Body {
+    /// The author mode, for the kinds that carry one.
+    #[must_use]
+    pub fn who(&self) -> Option<&Who> {
+        match self {
+            Body::Thread { who, .. } | Body::Reply { who, .. } => Some(who),
+            _ => None,
+        }
+    }
+
+    /// Per-field caps. Runs after the signature check, on an already decoded body.
+    fn check(&self) -> Result<(), DecodeError> {
+        let who_ok = |w: &Who| !matches!(w, Who::Alias { name, .. } if name.len() > MAX_ALIAS);
+        let ok = match self {
+            Body::BoardCreate { name, description, mods, .. } => {
+                name.len() <= MAX_BOARD_NAME && description.len() <= MAX_DESCRIPTION && mods.len() <= MAX_MODS
+            }
+            Body::Thread { title, text, who } => title.len() <= MAX_TITLE && text.len() <= MAX_TEXT && who_ok(who),
+            Body::Reply { text, who, .. } => text.len() <= MAX_TEXT && who_ok(who),
+            Body::Edit { text, .. } => text.len() <= MAX_TEXT,
+            Body::ModHide { reason, .. } => reason.len() <= MAX_REASON,
+            Body::Retract { .. } => true,
+            Body::Link { old_sig, .. } => old_sig.len() == SIG_LEN,
+        };
+        if ok { Ok(()) } else { Err(DecodeError::FieldTooLong) }
+    }
 }
 
 /// Field order is part of the wire format.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 pub struct Unsigned {
     pub v: u8,
-    pub kind: Kind,
     /// Zero for `BoardCreate`, whose own id becomes the board id.
     pub board: Id,
-    /// The thread (a Thread event id). Zero unless the event belongs to a thread.
-    pub thread: Id,
-    pub parent: Option<Id>,
     /// 48-bit ms | 16-bit counter (see `hlc`).
     pub hlc: u64,
     /// Inside the signed payload, so nobody can reuse a stamp.
     pub pow_nonce: u64,
-    pub body: Vec<u8>,
+    pub body: Body,
 }
 
 impl Unsigned {
     #[must_use]
-    pub fn new(kind: Kind, board: Id, thread: Id, parent: Option<Id>, hlc: u64, body: Vec<u8>) -> Self {
-        Unsigned { v: VERSION, kind, board, thread, parent, hlc, pow_nonce: 0, body }
+    pub fn new(board: Id, hlc: u64, body: Body) -> Self {
+        Unsigned { v: VERSION, board, hlc, pow_nonce: 0, body }
     }
 }
 
@@ -80,7 +132,10 @@ pub enum DecodeError {
     BadSig,
     Malformed,
     BadVersion,
+    /// The encoded body is over `MAX_BODY`.
     BodyTooLong,
+    /// A field is over its cap (title, text, alias, ...), or a Link signature is not 64 bytes.
+    FieldTooLong,
     /// Kind and fields disagree (for example a Reply with no thread).
     BadShape,
 }
@@ -110,10 +165,9 @@ pub fn sign(key: &SigningKey, u: Unsigned) -> Event {
 }
 
 fn shape_ok(u: &Unsigned) -> bool {
-    let reply = u.kind == Kind::Reply;
-    (u.kind == Kind::BoardCreate) == (u.board == ZERO)
-        && (!reply || u.thread != ZERO)
-        && (reply || u.parent.is_none())
+    let create = matches!(u.body, Body::BoardCreate { .. });
+    let thread_ok = !matches!(u.body, Body::Reply { thread, .. } if thread == ZERO);
+    create == (u.board == ZERO) && thread_ok
 }
 
 pub fn decode(bytes: &[u8]) -> Result<Event, DecodeError> {
@@ -139,9 +193,10 @@ pub fn decode(bytes: &[u8]) -> Result<Event, DecodeError> {
     if u.v != VERSION {
         return Err(BadVersion);
     }
-    if u.body.len() > MAX_BODY {
+    if postcard::to_allocvec(&u.body).expect("postcard encode").len() > MAX_BODY {
         return Err(BodyTooLong);
     }
+    u.body.check()?;
     if !shape_ok(&u) {
         return Err(BadShape);
     }
@@ -152,14 +207,30 @@ pub fn decode(bytes: &[u8]) -> Result<Event, DecodeError> {
 mod tests {
     use super::*;
 
-    fn thread(body: &[u8]) -> Unsigned {
-        Unsigned::new(Kind::Thread, [7; 32], ZERO, None, 42, body.to_vec())
+    fn s(n: usize) -> String {
+        "x".repeat(n)
+    }
+
+    fn thread_with(title: String, text: String, who: Who) -> Unsigned {
+        Unsigned::new([7; 32], 42, Body::Thread { title, text, who })
+    }
+
+    fn thread(text: &str) -> Unsigned {
+        thread_with("t".into(), text.into(), Who::Uid)
+    }
+
+    fn reply(who: Who) -> Unsigned {
+        Unsigned::new([7; 32], 1, Body::Reply { thread: [1; 32], parent: Some([2; 32]), text: "r".into(), who })
+    }
+
+    fn alias(name: &str, show_uid: bool) -> Who {
+        Who::Alias { name: name.into(), show_uid }
     }
 
     #[test]
     fn roundtrip() {
         let k = new_key();
-        let e = sign(&k, thread(b"hello"));
+        let e = sign(&k, thread("hello"));
         let d = decode(&e.bytes).unwrap();
         assert_eq!(d, e);
         assert_eq!(d.pubkey, k.verifying_key().to_bytes());
@@ -167,8 +238,51 @@ mod tests {
     }
 
     #[test]
+    fn every_body_kind_roundtrips() {
+        let k = new_key();
+        let bodies = [
+            Body::BoardCreate { name: "b".into(), description: "d".into(), min_pow: 5, mods: vec![[3; 32]; 2] },
+            Body::Edit { target: [1; 32], text: "e".into() },
+            Body::Retract { target: [1; 32] },
+            Body::ModHide { target: [1; 32], reason: "spam".into() },
+            Body::Link { old: [4; 32], old_sig: vec![9; SIG_LEN] },
+        ];
+        for body in bodies {
+            let board = if matches!(body, Body::BoardCreate { .. }) { ZERO } else { [7; 32] };
+            let e = sign(&k, Unsigned::new(board, 1, body));
+            assert_eq!(decode(&e.bytes).unwrap(), e);
+        }
+    }
+
+    #[test]
+    fn every_who_mode_roundtrips_on_thread_and_reply() {
+        let k = new_key();
+        for who in [Who::Uid, alias("ada", true), alias("ada", false), Who::Anonymous] {
+            for u in [thread_with("t".into(), "x".into(), who.clone()), reply(who.clone())] {
+                let d = decode(&sign(&k, u).bytes).unwrap();
+                assert_eq!(d.u.body.who(), Some(&who));
+            }
+        }
+    }
+
+    #[test]
+    fn alias_without_uid_carries_no_uid_bytes() {
+        let uid = new_key(); // the identified key
+        let alias_key = new_key(); // a separate key signs the alias post
+        let uid_pub = uid.verifying_key().to_bytes();
+        let has = |hay: &[u8]| hay.windows(32).any(|w| w == uid_pub);
+        let without = sign(&alias_key, reply(alias("ada", false)));
+        assert!(!has(&without.bytes));
+        assert_eq!(decode(&without.bytes).unwrap().pubkey, alias_key.verifying_key().to_bytes());
+        // show_uid is a flag, not 32 more bytes: the uid is the signing key itself
+        let with = sign(&uid, reply(alias("ada", true)));
+        assert_eq!(with.bytes.len(), without.bytes.len());
+        assert_eq!(decode(&with.bytes).unwrap().pubkey, uid_pub);
+    }
+
+    #[test]
     fn any_flipped_byte_is_rejected() {
-        let e = sign(&new_key(), thread(b"hello"));
+        let e = sign(&new_key(), thread("hello"));
         for i in 0..e.bytes.len() {
             let mut b = e.bytes.clone();
             b[i] ^= 1;
@@ -178,7 +292,7 @@ mod tests {
 
     #[test]
     fn truncated_and_trailing_bytes_are_rejected() {
-        let e = sign(&new_key(), thread(b"hello"));
+        let e = sign(&new_key(), thread("hello"));
         assert!(decode(&e.bytes[..e.bytes.len() - 1]).is_err());
         assert_eq!(decode(&e.bytes[..10]), Err(DecodeError::TooShort));
         // trailing byte after a valid payload: the signature no longer covers it
@@ -188,33 +302,79 @@ mod tests {
     }
 
     #[test]
-    fn oversize_is_rejected() {
+    fn oversize_event_and_body_are_rejected() {
         let k = new_key();
-        let e = sign(&k, thread(&vec![b'x'; MAX_BODY + 1]));
-        assert_eq!(decode(&e.bytes), Err(DecodeError::BodyTooLong));
-        assert!(decode(&sign(&k, thread(&vec![b'x'; MAX_BODY])).bytes).is_ok());
         assert_eq!(decode(&vec![0; MAX_EVENT_BYTES + 1]), Err(DecodeError::TooLarge));
+        // a body over MAX_BODY that still fits in an event
+        let big = Body::Link { old: [4; 32], old_sig: vec![0; MAX_BODY] };
+        assert_eq!(decode(&sign(&k, Unsigned::new([7; 32], 1, big)).bytes), Err(DecodeError::BodyTooLong));
+    }
+
+    #[test]
+    fn over_length_fields_are_rejected_at_the_cap_plus_one() {
+        let k = new_key();
+        let cases: Vec<(usize, Box<dyn Fn(usize) -> Body>)> = vec![
+            (MAX_TITLE, Box::new(|n| Body::Thread { title: s(n), text: String::new(), who: Who::Uid })),
+            (MAX_TEXT, Box::new(|n| Body::Thread { title: String::new(), text: s(n), who: Who::Uid })),
+            (MAX_TEXT, Box::new(|n| Body::Reply { thread: [1; 32], parent: None, text: s(n), who: Who::Uid })),
+            (MAX_ALIAS, Box::new(|n| Body::Reply { thread: [1; 32], parent: None, text: String::new(), who: alias(&s(n), false) })),
+            (MAX_ALIAS, Box::new(|n| Body::Thread { title: String::new(), text: String::new(), who: alias(&s(n), true) })),
+            (MAX_TEXT, Box::new(|n| Body::Edit { target: [1; 32], text: s(n) })),
+            (MAX_REASON, Box::new(|n| Body::ModHide { target: [1; 32], reason: s(n) })),
+            (MAX_MODS, Box::new(|n| Body::BoardCreate { name: String::new(), description: String::new(), min_pow: 0, mods: vec![[0; 32]; n] })),
+        ];
+        for (cap, body) in cases {
+            let board = |b: &Body| if matches!(b, Body::BoardCreate { .. }) { ZERO } else { [7; 32] };
+            let (ok, over) = (body(cap), body(cap + 1));
+            assert!(decode(&sign(&k, Unsigned::new(board(&ok), 1, ok)).bytes).is_ok());
+            let e = sign(&k, Unsigned::new(board(&over), 1, over));
+            assert_eq!(decode(&e.bytes), Err(DecodeError::FieldTooLong));
+        }
+        let name = |n| Body::BoardCreate { name: s(n), description: s(n), min_pow: 0, mods: vec![] };
+        assert!(decode(&sign(&k, Unsigned::new(ZERO, 1, name(MAX_BOARD_NAME))).bytes).is_ok());
+        assert_eq!(decode(&sign(&k, Unsigned::new(ZERO, 1, name(MAX_BOARD_NAME + 1))).bytes), Err(DecodeError::FieldTooLong));
+        let desc = Body::BoardCreate { name: String::new(), description: s(MAX_DESCRIPTION + 1), min_pow: 0, mods: vec![] };
+        assert_eq!(decode(&sign(&k, Unsigned::new(ZERO, 1, desc)).bytes), Err(DecodeError::FieldTooLong));
+        // a Link signature must be exactly 64 bytes
+        let link = |n| Body::Link { old: [4; 32], old_sig: vec![0; n] };
+        assert!(decode(&sign(&k, Unsigned::new([7; 32], 1, link(SIG_LEN))).bytes).is_ok());
+        assert_eq!(decode(&sign(&k, Unsigned::new([7; 32], 1, link(SIG_LEN - 1))).bytes), Err(DecodeError::FieldTooLong));
     }
 
     #[test]
     fn wrong_version_and_shape_are_rejected() {
         let k = new_key();
-        let mut u = thread(b"x");
+        let mut u = thread("x");
         u.v = 2;
         assert_eq!(decode(&sign(&k, u).bytes), Err(DecodeError::BadVersion));
-        let reply_no_thread = Unsigned::new(Kind::Reply, [7; 32], ZERO, None, 1, vec![]);
+        let mut reply_no_thread = reply(Who::Uid);
+        if let Body::Reply { thread, .. } = &mut reply_no_thread.body {
+            *thread = ZERO;
+        }
         assert_eq!(decode(&sign(&k, reply_no_thread).bytes), Err(DecodeError::BadShape));
-        let board_with_board = Unsigned::new(Kind::BoardCreate, [7; 32], ZERO, None, 1, vec![]);
+        let board_with_board = Unsigned::new([7; 32], 1, Body::BoardCreate { name: "b".into(), description: String::new(), min_pow: 0, mods: vec![] });
         assert_eq!(decode(&sign(&k, board_with_board).bytes), Err(DecodeError::BadShape));
-        let thread_with_parent = Unsigned::new(Kind::Thread, [7; 32], ZERO, Some([1; 32]), 1, vec![]);
-        assert_eq!(decode(&sign(&k, thread_with_parent).bytes), Err(DecodeError::BadShape));
-        let ok = Unsigned::new(Kind::Reply, [7; 32], [1; 32], Some([2; 32]), 1, vec![]);
-        assert!(decode(&sign(&k, ok).bytes).is_ok());
+        let thread_in_zero_board = Unsigned::new(ZERO, 1, Body::Retract { target: [1; 32] });
+        assert_eq!(decode(&sign(&k, thread_in_zero_board).bytes), Err(DecodeError::BadShape));
+        assert!(decode(&sign(&k, reply(Who::Uid)).bytes).is_ok());
+    }
+
+    #[test]
+    fn unknown_body_variant_is_malformed() {
+        let k = new_key();
+        let mut p = DOMAIN.to_vec();
+        // v, board, hlc, nonce, then variant index 99
+        p.extend([1]);
+        p.extend([7; 32]);
+        p.extend([1, 0, 99]);
+        let pubkey = k.verifying_key().to_bytes();
+        let bytes = [&k.sign(&p).to_bytes()[..], &pubkey, &p].concat();
+        assert_eq!(decode(&bytes), Err(DecodeError::Malformed));
     }
 
     #[test]
     fn wrong_domain_is_rejected() {
-        let mut b = sign(&new_key(), thread(b"x")).bytes;
+        let mut b = sign(&new_key(), thread("x")).bytes;
         b[96] ^= 1; // first domain byte, signature untouched
         assert_eq!(decode(&b), Err(DecodeError::BadDomain));
     }

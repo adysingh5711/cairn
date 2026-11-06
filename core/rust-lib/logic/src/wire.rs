@@ -52,11 +52,11 @@ impl Wire {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::event::{new_key, sign, Kind, Unsigned, ZERO};
+    use crate::event::{new_key, sign, Body, Unsigned, Who};
 
     #[test]
     fn roundtrip_all_variants() {
-        let e = sign(&new_key(), Unsigned::new(Kind::Thread, [1; 32], ZERO, None, 1, vec![1, 2, 3]));
+        let e = sign(&new_key(), Unsigned::new([1; 32], 1, Body::Thread { title: "t".into(), text: "x".into(), who: Who::Uid }));
         for w in [
             Wire::Event(e.bytes),
             Wire::Digest { bucket: 3, days: vec![(19000, 5, [7; 8])] },
