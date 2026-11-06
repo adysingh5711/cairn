@@ -34,6 +34,8 @@ const STORE_RETRY_MS: u64 = 60_000;
 const SUBSCRIBE_RETRY_MS: u64 = 10_000;
 const SEEN_SAVE_MS: u64 = 30_000;
 const LAST_SEEN: &str = "last_seen.json";
+/// The snapshot refs, so a restart keeps the verified ones and their failure counts.
+const REFS_FILE: &str = "snapshot_refs.json";
 
 /// At most this many Have answers wait at once (each holds at most `MAX_ANSWER_EVENTS` ids).
 const MAX_PENDING: usize = 16;
@@ -76,6 +78,9 @@ struct Pending {
 }
 
 const MAX_REFS: usize = 64;
+/// Refs are unsigned and Delivery names no sender, so the board stands in for the announcer: one
+/// board (real or made up) can hold at most this many slots.
+const REFS_PER_BOARD: usize = 8;
 /// A fresh node fetches at most this many snapshots in a row on its first start.
 const GIVE_UP_IMPORT: u32 = 12;
 /// A node that only checks a ref before it stays quiet gives up sooner.
@@ -99,16 +104,75 @@ struct RefState {
     next: u64,
 }
 
+type RefKey = (u32, Id, String);
+
+/// Keep order: verified import first, then the newest day, then the fewest failures. Bad refs last.
+fn rank(s: &RefState) -> (u8, u32, std::cmp::Reverse<u32>) {
+    let v = match s.status {
+        RefStatus::Done => 2,
+        RefStatus::Heard => 1,
+        RefStatus::Bad => 0,
+    };
+    (v, s.r.day, std::cmp::Reverse(s.fails))
+}
+
+/// Insert `s` within `REFS_PER_BOARD` and `MAX_REFS`: when full, the lowest ranked ref goes, or `s`
+/// itself if it ranks lowest. So a flood of unchecked refs cannot push out verified ones.
+fn admit(refs: &mut BTreeMap<RefKey, RefState>, s: RefState) -> bool {
+    let key = (s.r.day, s.r.board, s.r.cid.clone());
+    if refs.contains_key(&key) {
+        return false;
+    }
+    let lowest = |refs: &BTreeMap<RefKey, RefState>, board: Option<Id>| {
+        refs.iter().filter(|(k, _)| board.is_none_or(|b| k.1 == b)).min_by_key(|(_, s)| rank(s)).map(|(k, s)| (k.clone(), rank(s)))
+    };
+    let on_board = refs.keys().filter(|k| k.1 == s.r.board).count();
+    for (full, board) in [(on_board >= REFS_PER_BOARD, Some(s.r.board)), (refs.len() >= MAX_REFS, None)] {
+        if !full {
+            continue;
+        }
+        match lowest(refs, board) {
+            Some((k, r)) if r < rank(&s) => {
+                refs.remove(&k);
+            }
+            _ => return false,
+        }
+    }
+    refs.insert(key, s);
+    true
+}
+
+/// On disk: `[ref, status (2 done, 1 heard, 0 bad), fails, next]` per ref.
+type RefRow = (SnapshotRef, u8, u32, u64);
+
+fn load_refs(dir: &Path) -> BTreeMap<RefKey, RefState> {
+    let list: Vec<RefRow> = std::fs::read(dir.join(REFS_FILE)).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let mut refs = BTreeMap::new();
+    for (r, v, fails, next) in list.into_iter().filter(|row| row.0.sane()) {
+        let status = [RefStatus::Bad, RefStatus::Heard, RefStatus::Done][usize::from(v.min(2))];
+        admit(&mut refs, RefState { r, status, fails, next });
+    }
+    refs
+}
+
+fn save_refs(dir: &Path, refs: &BTreeMap<RefKey, RefState>) {
+    let list: Vec<RefRow> = refs.values().map(|s| (s.r.clone(), rank(s).0, s.fails, s.next)).collect();
+    if let Ok(b) = serde_json::to_vec(&list) {
+        let _ = persist::write_atomic(&dir.join(REFS_FILE), &b);
+    }
+}
+
 /// Retry wait: 15 s, doubling, at most 10 min.
 fn backoff(fails: u32) -> u64 {
     (15_000u64 << fails.min(6)).min(600_000)
 }
 
-/// The Storage snapshot layer (D3, D8). In memory only: a restart hears the refs again.
+/// The Storage snapshot layer (D3, D8). The refs persist in `REFS_FILE`.
 #[derive(Default)]
 struct Snap {
-    /// (day, board, cid): the newest day sorts last.
-    refs: BTreeMap<(u32, Id, String), RefState>,
+    /// (day, board, cid): the newest day sorts last. Bounded by `admit`.
+    refs: BTreeMap<RefKey, RefState>,
+    refs_dirty: bool,
     /// (board, day) -> when to publish (u64::MAX while the upload runs), and failures so far.
     due: BTreeMap<(Id, u32), (u64, u32)>,
     scan_at: u64,
@@ -163,6 +227,7 @@ impl Net {
         let snap = Snap {
             only_idx: env("CAIRN_SNAPSHOT_ONLY").is_some(),
             delay: env("CAIRN_SNAPSHOT_DELAY_MS").and_then(|v| v.parse().ok()),
+            refs: load_refs(dir),
             ..Snap::default()
         };
         Net {
@@ -347,6 +412,9 @@ impl Forum {
         if now.saturating_sub(self.net.saved_seen) >= SEEN_SAVE_MS {
             self.net.saved_seen = now;
             let _ = persist::write_atomic(&self.dir.join(LAST_SEEN), now.to_string().as_bytes());
+        }
+        if std::mem::take(&mut self.net.snap.refs_dirty) {
+            save_refs(&self.dir, &self.net.snap.refs);
         }
         // 7. catch-up: one Store query per topic and round
         for t in self.net_topics() {
@@ -569,20 +637,7 @@ impl Forum {
         if !self.net.budget.allow_ref_in(now) || r.day > today || r.day + 60 < today {
             return;
         }
-        let key = (r.day, r.board, r.cid.clone());
-        let refs = &mut self.net.snap.refs;
-        if refs.contains_key(&key) {
-            return;
-        }
-        // ponytail: a flood of fake refs for today can push older real ones out (rate 1 per 5 s). A fresh
-        // node then imports fewer days. Prefer refs of boards we know if that ever shows up.
-        if refs.len() >= MAX_REFS {
-            if refs.keys().next().is_some_and(|k| k.0 >= r.day) {
-                return;
-            }
-            refs.pop_first();
-        }
-        refs.insert(key, RefState { r, status: RefStatus::Heard, fails: 0, next: 0 });
+        self.net.snap.refs_dirty |= admit(&mut self.net.snap.refs, RefState { r, status: RefStatus::Heard, fails: 0, next: 0 });
     }
 
     /// The refs for `(board, day)` that are not known bad: (one is fetched or ours, one is not checked yet).
@@ -702,7 +757,9 @@ impl Forum {
                 self.net.snap.due.remove(&key);
                 self.net.budget.note_snapshot(&rf.board, rf.day, now);
                 self.net_publish(link, IDX_TOPIC, &Wire::SnapshotRef(rf.clone()));
-                self.net.snap.refs.insert((rf.day, rf.board, cid), RefState { r: rf, status: RefStatus::Done, fails: 0, next: 0 });
+                self.net.snap.refs.remove(&(rf.day, rf.board, cid));
+                admit(&mut self.net.snap.refs, RefState { r: rf, status: RefStatus::Done, fails: 0, next: 0 });
+                self.net.snap.refs_dirty = true;
                 self.net.snap.err = None;
             }
             Err(e) => {
@@ -766,6 +823,7 @@ impl Forum {
         if let Some(s) = self.net.snap.refs.get_mut(&key) {
             s.status = status;
         }
+        self.net.snap.refs_dirty = true;
         self.net.dirty = true;
     }
 
@@ -1385,5 +1443,60 @@ mod tests {
         // C checked the pointer, found no holder three times, then published the real one itself.
         assert_eq!(c.status()["snapshots"]["published"], 1, "{}", c.status());
         assert_eq!(refs_sent(&bus).iter().filter(|n| **n == 1).count(), 1);
+    }
+
+    fn st(board: u8, day: u32, cid: &str, status: RefStatus, fails: u32) -> RefState {
+        let r = SnapshotRef { board: [board; 32], day, cid: cid.into(), sha256: [1; 32], count: 1, bytes: 100 };
+        RefState { r, status, fails, next: 0 }
+    }
+
+    #[test]
+    fn a_flood_of_fake_refs_cannot_push_out_verified_ones_and_one_board_gets_few_slots() {
+        let mut refs = BTreeMap::new();
+        assert!(admit(&mut refs, st(1, 100, "real-old", RefStatus::Done, 0)));
+        assert!(admit(&mut refs, st(2, 101, "real-unchecked", RefStatus::Heard, 0)));
+        // One made-up board floods today's day: it gets REFS_PER_BOARD slots, no more.
+        for i in 0..50 {
+            admit(&mut refs, st(9, 110, &format!("fake{i}"), RefStatus::Heard, 0));
+        }
+        assert_eq!(refs.keys().filter(|k| k.1 == [9; 32]).count(), REFS_PER_BOARD);
+        // Many made-up boards: the map stays bounded, the verified ref stays.
+        for i in 0..200u32 {
+            let mut s = st(0, 110, &format!("f{i}"), RefStatus::Heard, 0);
+            s.r.board[..4].copy_from_slice(&i.to_le_bytes());
+            admit(&mut refs, s);
+        }
+        assert_eq!(refs.len(), MAX_REFS);
+        assert!(refs.contains_key(&(100, [1; 32], "real-old".into())), "verified import ranks first");
+        // A failed ref ranks below an equal one with no failures, and a bad one below everything.
+        assert!(rank(&st(3, 110, "x", RefStatus::Heard, 0)) > rank(&st(3, 110, "y", RefStatus::Heard, 2)));
+        assert!(rank(&st(3, 1, "x", RefStatus::Heard, 9)) > rank(&st(3, 110, "y", RefStatus::Bad, 0)));
+        // A ref that ranks lowest of a full map is not taken.
+        assert!(!admit(&mut refs, st(4, 1, "old-unchecked", RefStatus::Heard, 5)));
+    }
+
+    #[test]
+    fn refs_survive_a_restart_with_status_and_failures() {
+        let d = forum::tests::Dir::new("refs");
+        std::fs::create_dir_all(&d.0).unwrap();
+        let mut refs = BTreeMap::new();
+        admit(&mut refs, st(1, 100, "done", RefStatus::Done, 0));
+        admit(&mut refs, st(2, 101, "heard", RefStatus::Heard, 3));
+        save_refs(&d.0, &refs);
+        let back = load_refs(&d.0);
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[&(100, [1; 32], "done".into())].status, RefStatus::Done);
+        assert_eq!(back[&(101, [2; 32], "heard".into())].fails, 3);
+        std::fs::write(d.0.join(REFS_FILE), b"{broken").unwrap();
+        assert!(load_refs(&d.0).is_empty());
+        // Through the module: a node that heard a ref keeps it after a restart.
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let mut t = start_time();
+        let mut a = publisher(&bus, &mut t);
+        let mut b = node(&bus, "refs-b");
+        run(&mut [&mut a, &mut b], &mut t, 12);
+        assert_eq!(b.status()["snapshots"]["refs"], 1, "{}", b.status());
+        let b2 = open(&b._d);
+        assert_eq!(forum::lock(&b2.f).as_ref().unwrap().net.snap.refs.len(), 1);
     }
 }
