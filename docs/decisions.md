@@ -45,3 +45,28 @@ Date of all entries: 2026-11-06.
 - Decision: No known issue. Proceed and verify in M0.
 - Why: Nothing in the research shows a fault.
 - Revisit when: The M0 install check fails.
+
+## D8 Storage snapshots and a volunteer history node
+
+- Decision: Every board gets one Storage snapshot for each day (at most 1 MiB, signed posts only). A pointer (`SnapshotRef`) goes out on the index topic `/cairn/1/idx/proto`. A volunteer history node downloads and keeps every snapshot. Anyone can run one (`docs/history-node.md`). The README discloses it. The app works without it. The owner confirmed this.
+- Honest limit: a blob is fetchable only while a holder is online. If no holder is online, a new user sees no old posts until one is.
+- Why: Delivery and the Store peers keep only recent messages. Storage is the one Logos module that keeps files, and it needs no server that users do not run themselves.
+- Revisit when: Storage keeps blobs without a holder, or snapshots prove unreliable in tests (`docs/m0-findings.md`).
+
+## D9 Extras after the must-haves
+
+- Decision: Unread markers and search come after all must-have work. They are extras.
+- Why: The must-haves decide LP-0026. The extras make daily use better.
+- Revisit when: A must-have slips and needs the time.
+
+## D10 Images through Storage
+
+- Decision: Images go through Storage (up to 2 MiB). The event carries the CID and the sha256. Delivery does not carry image bytes.
+- Why: Delivery is for small messages. Storage already holds the snapshots.
+- Revisit when: Storage proves too slow for images.
+
+## D11 Chat direct messages
+
+- Decision: Direct messages through Chat are optional and come last.
+- Why: They are not part of the forum core. Chat is not a required module.
+- Revisit when: All other work is done.
