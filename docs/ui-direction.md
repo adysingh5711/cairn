@@ -237,6 +237,16 @@ Limits: `Main.qml` ≤ 300 lines, page ≤ 400, component ≤ 200, theme ≤ 200
 8. Pages: `BoardsPage` → `BoardPage` → `ThreadPage` → `ComposeDialog` → `OutboxPage` → `OnboardingPage` → `AccountsPage` → `NetworkPage` → `SettingsPage` → `UnlockPage`.
 9. Finish: states pass (section 7) on every page, dark + light screenshots, `/impeccable critique`.
 
+## Spike result (build step 0)
+
+Run with builder 0.3.3, `nix build ./ui#lgx-portable`, then `tar tzf` on the .lgx (an .lgx is a gzip tar, not a zip).
+- Everything under `ui/src/` ships, whole directory tree, under `variants/<platform>/src/`: `src/theme/Tokens.qml`, `src/theme/qmldir`, `src/js/*.js`, and a test file `src/fonts/*.txt` in the spike. Metadata `view` is `src/Main.qml`. The builder also writes its own `src/qmldir` (module line only). `icons/` ships too. `ui/tests/` does not ship.
+- Basecamp's QML sandbox (`app/restricted/QmlSandbox.cpp`) allows files and qmldir under the module's install dir. It forbids only a `plugin` directive in that qmldir. A singleton line is fine.
+- `qmltestrunner` (Qt 6.9.2 engine) loads the `Tokens` singleton through `src/theme/qmldir` with `import "theme"`. Check: `scripts/qmltest.sh`.
+- Result: the singleton route is used. Pages write `import "../theme"` and read `Tokens.t.fg`. The `Tokens {}` instance fallback is not needed. It has not been run inside Basecamp yet. If that run fails, switch as step 0 says.
+- Fonts: nothing bundled. A font file under `src/fonts/` would ship, so Cinzel stays possible later. For now the wordmark and eyebrows use serif small caps.
+- Pukaar's comment that the builder ships only Main.qml and the icon is out of date for `view: src/Main.qml`.
+
 ## 10. Finish review: the 8 checks
 
 1. **Path test**: a non-expert goes Boards → Board → Thread → reply → Outbox → Boards. Do it with only the mouse, then with only the keyboard. The breadcrumb and Esc always agree.

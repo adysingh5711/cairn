@@ -17,3 +17,36 @@ function decode(v) {
     return v
 }
 function call(bridge, method, args, done) { send(bridge, method, args, function (raw) { done(decode(raw)) }) }
+
+// Typed wrappers: one per core method (core/rust-lib/src/lib.rs). `done(result)` gets the decoded reply:
+// an object with ok:true, or {ok:false, error:{code, message}}, or a string "error: ..." when the bridge itself failed.
+// `who` is {mode:"uid"|"alias"|"anonymous", name, show_uid}; `draftId` may be "".
+function ping(b, done) { call(b, "ping", [], done) }
+function version(b, done) { call(b, "version", [], done) }
+function start(b, preset, done) { call(b, "start", [preset || ""], done) }
+function poll(b, done) { call(b, "poll", [], done) }
+function storeQuery(b, topic, sinceMs, limit, done) { call(b, "store_query", [topic, sinceMs, limit], done) }
+function accountsList(b, done) { call(b, "accounts_list", [], done) }
+function accountCreate(b, name, policy, done) { call(b, "account_create", [name, policy], done) }
+function accountRotate(b, id, done) { call(b, "account_rotate", [id], done) }
+function backupExport(b, password, done) { call(b, "backup_export", [password], done) }
+function backupImport(b, blob, password, done) { call(b, "backup_import", [blob, password], done) }
+function boardsList(b, done) { call(b, "boards_list", [], done) }
+function boardCreate(b, account, name, description, done) { call(b, "board_create", [account, name, description], done) }
+function boardView(b, board, done) { call(b, "board_view", [board], done) }
+function threadView(b, thread, done) { call(b, "thread_view", [thread], done) }
+function threadCreate(b, account, board, title, text, who, draftId, done) {
+    call(b, "thread_create", [account, board, title, text, JSON.stringify(who), draftId || ""], done)
+}
+function replyCreate(b, account, board, thread, parent, text, who, draftId, done) {
+    call(b, "reply_create", [account, board, thread, parent || "", text, JSON.stringify(who), draftId || ""], done)
+}
+function edit(b, account, board, target, text, done) { call(b, "edit", [account, board, target, text], done) }
+function retract(b, account, board, target, done) { call(b, "retract", [account, board, target], done) }
+function mute(b, key, done) { call(b, "mute", [key], done) }
+function draftSave(b, key, text, done) { call(b, "draft_save", [key, text], done) }
+function draftsList(b, done) { call(b, "drafts_list", [], done) }
+function outboxList(b, done) { call(b, "outbox_list", [], done) }
+function outboxRetry(b, key, done) { call(b, "outbox_retry", [key], done) }
+function outboxEdit(b, key, done) { call(b, "outbox_edit", [key], done) }
+function networkStatus(b, done) { call(b, "network_status", [], done) }
