@@ -1,5 +1,5 @@
-// Accounts (spec 6 Accounts and rotation): every account with its key number and rotation policy, [Rotate now] behind a confirm,
-// [+ New], Export backup and Import backup. The core has no rename, so there is none here.
+// Accounts (spec 6 Accounts and rotation): every account with its key number and how it changes keys, [Use a new key now] behind a confirm,
+// [+ New], Export backup and Import backup. The account id is a technical detail, shown behind [Details]. The core has no rename, so there is none here.
 pragma ComponentBehavior: Bound
 import QtQuick
 import QtQuick.Layouts
@@ -13,6 +13,7 @@ Item {
     required property var store
     property string error: ""
     property string notice: ""
+    property bool details: false
     property var target: null                       // the account the Rotate confirm is about
     readonly property var accounts: store.accounts
     readonly property real colWidth: Math.min(Tokens.size.boards, width)
@@ -34,9 +35,9 @@ Item {
 
     ConfirmDialog {
         id: rotateDlg
-        title: "Rotate key?"
-        message: "Your next posts use a new key. Old posts keep the old one." + (pg.target ? " This changes the key of " + pg.target.name + "." : "")
-        confirmText: "Rotate now"
+        title: "Use a new key now?"
+        message: "A key is the short code readers see next to your posts. Your next posts use a new one, so they do not match your older posts. Old posts keep the old key." + (pg.target ? " This changes the key of " + pg.target.name + "." : "")
+        confirmText: "Use a new key"
         onConfirmed: pg.rotate(pg.target)
     }
     NewAccountDialog { id: newDlg; store: pg.store; onCreated: function (a) { pg.notice = a.name + " is ready."; pg.store.fetchNow("accounts") } }
@@ -60,9 +61,17 @@ Item {
                 font.weight: Font.DemiBold
                 Accessible.role: Accessible.Heading
             }
+            FrameButton { objectName: "detailsBtn"; text: "Details"; kind: "ghost"; iconName: pg.details ? "chevd" : "chev"; onClicked: pg.details = !pg.details }
             FrameButton { objectName: "importBtn"; text: "Import backup"; kind: "ghost"; onClicked: importDlg.open() }
             FrameButton { objectName: "exportBtn"; text: "Export backup"; kind: "ghost"; enabled: pg.accounts !== null && pg.accounts.length > 0; onClicked: exportDlg.open() }
             FrameButton { objectName: "newBtn"; text: "New"; iconName: "plus"; kind: "primary"; onClicked: newDlg.open() }
+        }
+        Text {
+            Layout.fillWidth: true
+            text: "An account holds the keys you post with. It stays on this device. Readers see a key, never the account."
+            color: Tokens.t.muted
+            font.pixelSize: Tokens.sizes.body
+            wrapMode: Text.Wrap
         }
         Banner { visible: pg.error !== ""; Layout.fillWidth: true; kind: "danger"; text: pg.error }
         Banner { visible: pg.notice !== "" && pg.error === ""; Layout.fillWidth: true; kind: "info"; text: pg.notice; dismissible: true; onDismissed: pg.notice = "" }
@@ -85,7 +94,7 @@ Item {
                 color: Tokens.t.card
                 border.width: 1; border.color: Tokens.t.bd
                 Accessible.role: Accessible.ListItem
-                Accessible.name: modelData.name + ", key number " + modelData.epoch + ", new key " + F.policyLabel(modelData.policy).toLowerCase()
+                Accessible.name: modelData.name + ", key " + modelData.epoch + ", " + F.policyHint(modelData.policy).toLowerCase()
                 RowLayout {
                     id: line
                     anchors { fill: parent; margins: Tokens.space.lg }
@@ -97,18 +106,18 @@ Item {
                         RowLayout {
                             spacing: Tokens.space.md
                             Text { text: row.modelData.name; color: Tokens.t.fg; font.pixelSize: Tokens.sizes.lead; font.weight: Font.DemiBold; elide: Text.ElideRight; Layout.maximumWidth: 280 }
-                            Text { text: "id " + F.short(row.modelData.id, 6); color: Tokens.t.muted; font.family: Tokens.mono; font.pixelSize: Tokens.sizes.small }
+                            Text { objectName: "accountId"; visible: pg.details; text: "Account id (only on this device) " + F.short(row.modelData.id, 6); color: Tokens.t.muted; font.family: Tokens.mono; font.pixelSize: Tokens.sizes.small }
                         }
                         Text {
                             Layout.fillWidth: true
-                            text: "Key #" + row.modelData.epoch + " · New key: " + F.policyLabel(row.modelData.policy).toLowerCase()
+                            text: "Key " + row.modelData.epoch + " · " + F.policyHint(row.modelData.policy)
                             color: Tokens.t.muted
                             font.pixelSize: Tokens.sizes.small
                             font.features: { "tnum": 1 }
                             wrapMode: Text.Wrap
                         }
                     }
-                    FrameButton { objectName: "rotate:" + row.modelData.id; text: "Rotate now"; onClicked: pg.ask(row.modelData) }
+                    FrameButton { objectName: "rotate:" + row.modelData.id; text: "Use a new key now"; onClicked: pg.ask(row.modelData) }
                 }
             }
         }

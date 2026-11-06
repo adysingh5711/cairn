@@ -22,7 +22,7 @@ TestCase {
         function last(m) { for (var i = calls.length - 1; i >= 0; i--) if (calls[i].method === m) return calls[i]; return null }
     }
     FakeCore { id: core }
-    Component { id: storeC; QtObject { property var bridge: fake; property var accounts: [tc.acct]; property var drafts: null } }
+    Component { id: storeC; QtObject { property var bridge: fake; property var accounts: [tc.acct]; property var drafts: null; property var prefs: null; property var saved: []; function setPref(p) { saved.push(p) } } }
     Component { id: composerC; Composer { width: 600; autofocus: false; board: "b1" } }
     Component { id: pickerC; ModePicker { width: 600; board: "b1" } }
 
@@ -76,6 +76,14 @@ TestCase {
         compare(p.mode, "alias"); compare(p.aliasName, "Mira")
     }
 
+    function test_composer_saves_the_chosen_mode_and_restores_it_from_prefs() {
+        var st = createTemporaryObject(storeC, tc, { prefs: { last_modes: { b1: "anonymous" } } })
+        var c = createTemporaryObject(composerC, tc, { store: st, board: "b1" })
+        compare(c.picker.mode, "anonymous")                    // seeded from the saved preferences
+        compare(st.saved.length, 0)                            // restoring is not a choice
+        c.picker.mode = "alias"
+        compare(JSON.stringify(st.saved[0]), JSON.stringify({ last_modes: { b1: "alias" } }))
+    }
     function test_notes_always_visible_and_honest() {
         var p = createTemporaryObject(pickerC, tc, { accounts: [acct], mode: "anonymous" })
         var n = p.note

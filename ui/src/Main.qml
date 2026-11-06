@@ -18,7 +18,17 @@ Item {
     property bool autoPoll: true
     property alias store: store
     property alias stack: stack
+    property alias helpDialog: help
     property string page: "boards"
+    // Saved settings (prefs.json in the core) drive the theme and motion. "system" keeps following the OS.
+    Connections {
+        target: store
+        function onPrefsChanged() {
+            if (!store.prefs) return
+            Tokens.scheme = store.prefs.theme || "system"
+            Tokens.reduceMotion = !!store.prefs.reduce_motion
+        }
+    }
 
     Store { id: store; bridge: root.host; autoPoll: root.autoPoll }
 
@@ -27,7 +37,8 @@ Item {
         { label: "Accounts", icon: "user", page: "accounts" }, { label: "Network", icon: "network", page: "network" },
         { label: "Settings", icon: "settings", page: "settings" }
     ]
-    readonly property bool railOpen: width >= Tokens.size.railBreak
+    readonly property bool collapsed: !!(store.prefs && store.prefs.rail_collapsed)
+    readonly property bool railOpen: width >= Tokens.size.railBreak && !collapsed
     readonly property real margin: width >= Tokens.size.wideBreak ? Tokens.space.xxl : Tokens.space.xl
     readonly property bool needsAccount: store.accounts !== null && store.accounts.length === 0
     // Stays true after the account exists, so the backup step is shown. OnboardingPage.done clears it.
@@ -45,7 +56,7 @@ Item {
 
     // What the banner slot says (copy: spec section 7). null = nothing to say.
     readonly property var notice: store.coreError !== ""
-        ? { kind: "danger", text: "Cairn cannot reach its core: " + store.coreError + ". It tries again on its own.", action: "", busy: false }
+        ? { kind: "danger", text: "Cairn's background service is not answering. It tries again on its own. (" + store.coreError + ")", action: "", busy: false }
         : store.linkState === "connecting"
         ? { kind: "info", text: "Connecting to the Logos network… You can still post. Your post goes out after the connection opens.", action: "", busy: true }
         : store.linkState === "offline"
@@ -63,6 +74,16 @@ Item {
     }
     function openBoard(id, name) { boardName = name; store.openBoard(id); stack.push(boardC) }
     function openThread(id, title) { threadName = title; store.openThread(id); stack.push(threadC) }
+    // From an Outbox row: board or thread of a post that is on the network.
+    function openEntry(e) {
+        go("boards")
+        var b = e.kind === "board" ? e.id : e.board
+        if (!b) return
+        var bn = (store.boards || []).filter(function (x) { return x.id === b })[0]
+        openBoard(b, bn ? bn.name : "Board")
+        var t = e.thread || (e.kind === "thread" ? e.id : "")
+        if (e.kind !== "board" && t) openThread(t, e.title || "Thread")
+    }
     // Up one level: Thread -> Board -> Boards. A rail page at the top does nothing.
     function up() {
         if (stack.depth <= 1) return
@@ -118,57 +139,28 @@ Item {
                 }
                 Repeater {
                     model: root.rail
-                    Rectangle {
+                    RailRow {
                         id: item
-                        objectName: "rail:" + modelData.page
                         required property var modelData
-                        required property int index
-                        readonly property bool on: root.page === modelData.page
-                        readonly property int count: modelData.page === "outbox" ? root.pendingCount : 0
-                        Layout.fillWidth: true
-                        implicitHeight: Tokens.size.railRow
-                        radius: Tokens.radii.ctl
-                        color: on ? Tokens.t.hover : hover.hovered ? Tokens.fade(Tokens.t.hover, 0.6) : "transparent"
-                        activeFocusOnTab: true
-                        Keys.onPressed: function (e) {
-                            if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { root.go(modelData.page); e.accepted = true }
-                        }
-                        Accessible.role: Accessible.PageTab
-                        Accessible.name: modelData.label + (count > 0 ? ", " + count + " pending" : "")
-                        Accessible.selected: on
-                        Accessible.onPressAction: root.go(modelData.page)
-                        HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-                        TapHandler { onTapped: { item.forceActiveFocus(); root.go(item.modelData.page) } }
-                        RowLayout {
-                            anchors { fill: parent; leftMargin: Tokens.space.md; rightMargin: Tokens.space.md }
-                            spacing: Tokens.space.md
-                            Icon { name: item.modelData.icon; size: 20; color: item.on ? Tokens.t.accent : Tokens.t.muted }
-                            Text {
-                                visible: root.railOpen
-                                Layout.fillWidth: true
-                                text: item.modelData.label
-                                color: item.on ? Tokens.t.accent : Tokens.t.fg
-                                font.pixelSize: Tokens.sizes.body
-                                font.weight: item.on ? Font.DemiBold : Font.Normal
-                            }
-                        }
-                        Rectangle {
-                            visible: item.count > 0
-                            x: root.railOpen ? parent.width - width - Tokens.space.md : parent.width - width - 2
-                            y: root.railOpen ? (parent.height - height) / 2 : 2
-                            width: Math.max(height, badge.implicitWidth + 8); height: 16; radius: 8
-                            color: Tokens.t.lapis.bg; border.width: 1; border.color: Tokens.t.lapis.fg
-                            Text { id: badge; anchors.centerIn: parent; text: item.count; color: Tokens.t.lapis.fg; font.pixelSize: Tokens.sizes.cap; font.features: { "tnum": 1 } }
-                        }
-                        Rectangle {
-                            visible: item.activeFocus
-                            anchors.fill: parent; anchors.margins: -2
-                            radius: Tokens.radii.ctl + 2
-                            color: "transparent"; border.width: 2; border.color: Tokens.t.focus
-                        }
+                        objectName: "rail:" + modelData.page
+                        label: modelData.label
+                        icon: modelData.icon
+                        open: root.railOpen
+                        on: root.page === modelData.page
+                        count: modelData.page === "outbox" ? root.pendingCount : 0
+                        onActivated: root.go(modelData.page)
                     }
                 }
                 Item { Layout.fillHeight: true }
+                RailRow { objectName: "rail:help"; label: "How Cairn works"; icon: "info"; open: root.railOpen; onActivated: help.open() }
+                RailRow {
+                    objectName: "rail:collapse"
+                    visible: root.width >= Tokens.size.railBreak
+                    label: root.collapsed ? "Show labels" : "Hide labels"
+                    icon: root.collapsed ? "chev" : "back"
+                    open: root.railOpen
+                    onActivated: root.store.setPref({ rail_collapsed: !root.collapsed })
+                }
             }
         }
         ColumnLayout {
@@ -255,10 +247,11 @@ Item {
             }
         }
     }
+    HelpDialog { id: help }
     Component { id: boardsC; BoardsPage { store: root.store; onOpened: function (id, name) { root.openBoard(id, name) } } }
     Component { id: boardC; BoardPage { store: root.store; onBack: root.up(); onOpened: function (id, title) { root.openThread(id, title) } } }
     Component { id: threadC; ThreadPage { store: root.store; onBack: root.up(); onEditUnsent: function (e) { root.go("outbox"); (stack.currentItem as OutboxPage).edit(e) } } }
-    Component { id: outboxC; OutboxPage { store: root.store } }
+    Component { id: outboxC; OutboxPage { store: root.store; onOpenEntry: function (e) { root.openEntry(e) } } }
     Component { id: accountsC; AccountsPage { store: root.store } }
     Component { id: networkC; NetworkPage { store: root.store } }
     Component { id: settingsC; SettingsPage { store: root.store } }

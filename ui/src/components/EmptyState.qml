@@ -9,6 +9,7 @@ ColumnLayout {
     default property alias motif: slot.data
     property string lead: ""
     property string actionText: ""
+    property string hint: ""                      // a second, smaller line: what to do or what to expect
     signal action()
 
     spacing: Tokens.space.lg
@@ -19,6 +20,17 @@ ColumnLayout {
         text: es.lead
         color: Tokens.t.muted
         font.pixelSize: Tokens.sizes.lead
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.Wrap
+        Accessible.role: Accessible.StaticText
+    }
+    Text {
+        visible: es.hint !== ""
+        Layout.alignment: Qt.AlignHCenter
+        Layout.maximumWidth: 360
+        text: es.hint
+        color: Tokens.t.ph
+        font.pixelSize: Tokens.sizes.small
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.Wrap
         Accessible.role: Accessible.StaticText

@@ -20,11 +20,11 @@ Window {
     readonly property var one: [accts[0]]
     // The fake core answers identity_preview, so the key and the note under "Post as" are the real kind (policy -> note).
     FakeCore { id: core; accounts: [win.accts[0], win.accts[1], win.never, win.perThread] }
-    QtObject { id: two; property var bridge: core; property var accounts: win.accts; property var drafts: [] }
-    QtObject { id: single; property var bridge: core; property var accounts: win.one; property var drafts: [] }
-    QtObject { id: none; property var bridge: core; property var accounts: []; property var drafts: [] }
-    QtObject { id: forever; property var bridge: core; property var accounts: [win.never]; property var drafts: [] }
-    QtObject { id: perThreadStore; property var bridge: core; property var accounts: [win.perThread]; property var drafts: [] }
+    QtObject { id: two; property var bridge: core; property var accounts: win.accts; property var drafts: []; property var prefs: null; function setPref(p) {} }
+    QtObject { id: single; property var bridge: core; property var accounts: win.one; property var drafts: []; property var prefs: null; function setPref(p) {} }
+    QtObject { id: none; property var bridge: core; property var accounts: []; property var drafts: []; property var prefs: null; function setPref(p) {} }
+    QtObject { id: forever; property var bridge: core; property var accounts: [win.never]; property var drafts: []; property var prefs: null; function setPref(p) {} }
+    QtObject { id: perThreadStore; property var bridge: core; property var accounts: [win.perThread]; property var drafts: []; property var prefs: null; function setPref(p) {} }
     readonly property string bulk: "Das Schlüsselmaterial dreht sich pro Brett. ".repeat(150)
 
     Rectangle { anchors.fill: parent; color: Tokens.t.page }

@@ -27,7 +27,7 @@ Same role names as Pukaar `tokensOf()` so its `Frame*`, `StatusChip`, `Icon` dro
 | danger (carmine) | `#F0808C` | `#B3263A` | failed, refused, destructive, 6.4 / 6.5 |
 | ornament | gold at 22% | gold at 30% | motifs only, never carries meaning alone |
 
-Rules: gold never appears in a banner or chip (amber owns warnings). Every hue above passes 4.5:1 as text on page, card and s3. If any value changes, re-run the contrast check. Scheme follows `Application.styleHints.colorScheme` live, plus a Settings override (System/Light/Dark).
+Rules: gold never appears in a banner or chip (amber owns warnings). Every hue above passes 4.5:1 as text on page, card and s3. If any value changes, re-run the contrast check. Scheme follows `Application.styleHints.colorScheme` live, plus a Settings override (System/Light/Dark). Theme, Reduce motion, the collapsed rail and the last posting mode of each board are saved by the core (`prefs_get` / `prefs_set`, prefs.json) and come back on the next start. Settings also lists muted authors with [Unmute].
 
 ## 2. Type
 
@@ -63,8 +63,8 @@ Each motif lives in `components/Motif*.qml`, take `color` (default ornament toke
 
 1. **Cairn mark** (`MotifCairn`): 4 stacked stones, each a squashed superellipse (PathSvg with 4 cubic arcs, widths 1.0/0.82/0.62/0.42, slight ±3° tilt each, 2 px gaps). Variants: `count` 1–5, `open: true` draws the top stone as a dashed outline ("add yours"). Where: wordmark in rail (20 px), Welcome hero (120 px), empty states (64 px, open top), unlock screen. Never in lists.
 2. **Author stone** (`StoneGlyph`, 12 px, left of the author label): Uid = filled stone, Alias = stone with a 1.5 px ring, Alias + uid = ring + centre dot, Anonymous = hollow dashed stone. Always paired with the text label (`uid 3fa2…`, `Mira (3fa2…)`, `Anonymous`). The only motif that encodes data, and it is redundant by design.
-3. **Lozenge rule** (`MotifRule`): hairline, centred 6 px diamond, 24 px gap each side. Where: under the thread root (separates the first stone from the pile), between onboarding steps, above each Settings group. One per visible region, max.
-4. **Plaque corners** (`MotifPlaque`): four 10 px L-shaped corner ticks around a title, no box. Where: Board header name, onboarding step card, the Composer mode picker selected card. Never on posts.
+3. **Lozenge rule** (`MotifRule`): hairline, centred 6 px diamond, 24 px gap each side. Where: under the thread root (separates the first stone from the pile), between onboarding steps. One per visible region, max. Not on Settings: finish check 6 wins, a plain hairline separates its groups.
+4. **Plaque corners** (`MotifPlaque`): four 10 px L-shaped corner ticks around a title, no box. Where: Board header name, onboarding step card. Never on posts, and not in dialogs: the Composer mode picker marks its selected card with the gold ring alone.
 5. **Khatam lattice** (`MotifLattice`, Canvas): An 8-point star tessellation with a 48 px cell. The stroke is 0.5 px of `fg` at 4% (dark) or 6% (light). A radial mask fades it out toward the content. Where: Onboarding backdrop, Unlock, large empty states only. Never behind dense text, lists or dialogs. Never animated.
 6. **Plumb lines** (thread tree, `ReplyRow`): 1 px vertical `border` line per depth level, with a 4 px lozenge where a reply branches. Functional ornament: it is the reply tree.
 
@@ -157,7 +157,7 @@ Depth cap: indent 24 px per level up to **depth 3** (core gives unbounded `depth
    you connect through can still see your network address."
  Account: [ Personal ▾ ]                Draft saved · [Cancel] [Post]
 ```
-Picker is a radio group (arrow keys move, Space selects), selected card gets plaque corners and gold ring. The privacy note changes with the mode, always visible, never a tooltip.
+Picker is a radio group (arrow keys move, Space selects), selected card gets the gold ring (no plaque corners: no ornament in dialogs). The privacy note changes with the mode, always visible, never a tooltip.
 **Outbox**
 ```
  Outbox                                    Pending 3 · Failed 1 · Sent today 8
@@ -189,7 +189,7 @@ Picker is a radio group (arrow keys move, Space selects), selected card gets pla
  Last errors     send: …  storage: …   (plain text, selectable, Copy)
 ```
 
-**Settings**: one column, labels left (200 px), controls right. Each group has a lozenge rule header:
+**Settings**: one column, labels left (200 px), controls right. Each group has a plain 1 px hairline header (no ornament):
 - Appearance: theme, reduce motion.
 - Network: preset with the notice "Restart Cairn to apply", Core/Edge, mix, bandwidth.
 - Posting: PoW floor, default mode.
@@ -257,3 +257,12 @@ Run with builder 0.3.3, `nix build ./ui#lgx-portable`, then `tar tzf` on the .lg
 6. **Ornament budget**: at most 1 motif per screen, apart from StoneGlyph and plumb lines. No ornament on errors, Outbox, Network or dialogs. Lattice only on Onboarding, Unlock and empty states.
 7. **Quiet layout**: reading column ≤ 720 px. One primary (gold) button per view. No nested cards, no emoji, no gradients. Serif only at 18 px or more.
 8. **Scale and size**: a 500-reply thread scrolls smoothly (flat ListView). Depth 4 and deeper renders flat with the quote. Long titles elide, with the full text in the tooltip and the accessible name. The layout fits at 150% system font. Every file is under its line limit.
+
+
+## Addendum: plain words and help (UI critique close-out)
+
+- Outbox: [Discard] (behind a confirm) on every failed or refused entry. A Sent entry says "On the network" and has [Open] (board or thread).
+- A post chip shows Sent for 5 s with "Your post is live on the network", then fades. Preparing is explained in one line (`js/Words.js`: "Cairn is doing a small calculation that keeps spam out. It takes a few seconds.") in the Composer, on the pending post and in the Outbox row, and as the chip tooltip.
+- Boards: "No boards yet" only after the link has been online and caught up for 4 s. Before that the page says what it waits for (connecting, catching up, offline). The empty state adds "Boards appear as other members come online."
+- Onboarding has four steps: welcome, the three ways to post, name the account, backup. "How Cairn works" (rail, bottom) is one dialog: boards and threads, the three modes, why posts take seconds, offline, what Cairn cannot hide (your network address).
+- Network and Accounts lead with plain words. Delivery link, peers, counters, dropped posts and the account id sit behind a "Technical details" or "Details" fold.

@@ -1,12 +1,13 @@
-// Settings (spec 6 Settings), only what exists: theme and reduce motion (the UI, this session), the network preset (read-only:
-// it is fixed at build time) and an App lock row that is not built yet. The core has no setting for hiding moderated or
-// anonymous posts (each one collapses with [Show] in the lists), and no way to save UI settings, so those are left out.
+// Settings (spec 6 Settings): theme and reduce motion (saved by the core: prefs.json), the muted authors with [Unmute], and the network
+// preset (read-only: it is fixed at build time). No ornament rules here: a hairline separates the groups. The core has no setting for
+// hiding moderated or anonymous posts (each one collapses with [Show] in the lists).
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "../components"
 import "../theme"
+import "../js/Core.js" as Core
+import "../js/Format.js" as F
 
 Item {
     id: pg
@@ -15,14 +16,26 @@ Item {
     readonly property string preset: store.network && store.network.preset ? store.network.preset : "logos.dev"
     readonly property var themes: [{ id: "system", label: "Same as the system" }, { id: "light", label: "Light" }, { id: "dark", label: "Dark" }]
     property alias reduceBox: reduce
+    property string error: ""
+    readonly property var mutes: store.mutes
     focus: true
+    Component.onCompleted: if (store.bridge) store.fetchNow("mutes")
+    function setTheme(id) { Tokens.scheme = id; store.setPref({ theme: id }) }
+    function setReduce(on) { Tokens.reduceMotion = on; store.setPref({ reduce_motion: on }) }
+    function unmute(m) {
+        error = ""
+        Core.unmute(store.bridge, m.key, function (r) {
+            if (r && r.ok === true) store.fetchNow("mutes")
+            else pg.error = F.errorText(r) || "Could not unmute this author."
+        })
+    }
 
-    // One group: a lozenge rule above (spec: one per visible region), then rows with the label left and the control right.
+    // One group: a hairline above, then rows with the label left and the control right.
     component Group: ColumnLayout {
         property string title: ""
         Layout.fillWidth: true
         spacing: Tokens.space.md
-        MotifRule { Layout.fillWidth: true; Layout.topMargin: Tokens.space.sm }
+        Rectangle { Layout.fillWidth: true; Layout.topMargin: Tokens.space.sm; height: 1; color: Tokens.t.bd }
         Text {
             text: parent.title
             color: Tokens.t.muted
@@ -83,35 +96,31 @@ Item {
                             objectName: "theme:" + modelData.id
                             text: modelData.label
                             checked: Tokens.scheme === modelData.id
-                            onClicked: Tokens.scheme = modelData.id
+                            onClicked: pg.setTheme(modelData.id)
                         }
                     }
                 }
                 Line {
                     label: "Motion"
-                    CheckBox {
-                        id: reduce
-                        objectName: "reduceMotion"
-                        text: "Reduce motion"
-                        checked: Tokens.reduceMotion
-                        onToggled: Tokens.reduceMotion = checked
-                        font.pixelSize: Tokens.sizes.body
-                        spacing: Tokens.space.sm
-                        focusPolicy: Qt.StrongFocus
-                        implicitHeight: Tokens.size.hit
-                        indicator: Rectangle {
-                            implicitWidth: 18; implicitHeight: 18
-                            x: 2; y: (reduce.height - height) / 2
-                            radius: Tokens.radii.chip
-                            color: reduce.checked ? Tokens.t.accent : "transparent"
-                            border.width: reduce.visualFocus ? 2 : 1
-                            border.color: reduce.visualFocus ? Tokens.t.focus : Tokens.t.ctlBd
-                            Icon { visible: reduce.checked; anchors.centerIn: parent; name: "check"; size: 14; color: Tokens.t.page }
-                        }
-                        contentItem: Text { leftPadding: reduce.indicator.width + reduce.spacing + 4; text: reduce.text; font: reduce.font; color: Tokens.t.fg; verticalAlignment: Text.AlignVCenter }
-                    }
+                    FrameCheck { id: reduce; objectName: "reduceMotion"; text: "Reduce motion"; checked: Tokens.reduceMotion; onToggled: pg.setReduce(checked) }
                     Note { text: "Stops movement everywhere: page changes, fades and the loading stones. Cairn cannot read this from your system, so set it here." }
-                    Note { text: "These choices last until you close Cairn." }
+                }
+            }
+
+            Group {
+                title: "Muted authors"
+                Banner { visible: pg.error !== ""; Layout.fillWidth: true; kind: "danger"; text: pg.error }
+                Note { visible: pg.mutes !== null && pg.mutes.length === 0; objectName: "noMutes"; text: "You have not muted anyone. Mute an author from one of their posts. Their posts then collapse for you only." }
+                Repeater {
+                    model: pg.mutes || []
+                    RowLayout {
+                        id: mu
+                        required property var modelData
+                        Layout.fillWidth: true
+                        spacing: Tokens.space.lg
+                        Text { Layout.fillWidth: true; text: mu.modelData.label; color: Tokens.t.fg; font.pixelSize: Tokens.sizes.body; elide: Text.ElideRight }
+                        FrameButton { objectName: "unmute:" + mu.modelData.key; text: "Unmute"; onClicked: pg.unmute(mu.modelData) }
+                    }
                 }
             }
 
@@ -121,15 +130,6 @@ Item {
                     label: "Network"
                     Text { objectName: "preset"; text: pg.preset; color: Tokens.t.fg; font.family: Tokens.mono; font.pixelSize: Tokens.sizes.body }
                     Note { text: "Shown for information. Changing the network needs a new build of Cairn." }
-                }
-            }
-
-            Group {
-                title: "Security"
-                Line {
-                    label: "App lock"
-                    FrameButton { objectName: "appLock"; text: "Lock Cairn with a password"; iconName: "lock"; enabled: false; Layout.alignment: Qt.AlignLeft }
-                    Note { text: "Coming soon. For now, protect your accounts with a backup from the Accounts page." }
                 }
             }
         }

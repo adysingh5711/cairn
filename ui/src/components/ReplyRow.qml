@@ -16,6 +16,7 @@ Item {
     signal edit()
     signal retract()
     signal mute()
+    signal unmute()
 
     readonly property int step: 24
     readonly property int maxLevel: 3
@@ -61,5 +62,6 @@ Item {
         onEdit: row.edit()
         onRetract: row.retract()
         onMute: row.mute()
+        onUnmute: row.unmute()
     }
 }

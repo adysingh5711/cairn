@@ -12,6 +12,8 @@ import "../js/Format.js" as F
 Item {
     id: pg
     required property var store
+    signal openEntry(var entry)                   // a Sent row: the shell opens its board or thread
+    property var discarding: null                 // the entry the Discard confirm is about
     property real now: Date.now()
     property string error: ""
     property var editing: null                    // the entry being edited, once the core has made its draft
@@ -61,6 +63,13 @@ Item {
             else pg.error = F.errorText(r) || "Could not open it for editing. Your text is kept."
         })
     }
+    function discard(e) {
+        error = ""
+        Core.outboxDiscard(store.bridge, e.key, function (r) {
+            if (r && r.ok === true) store.fetchNow("outbox")
+            else pg.error = F.errorText(r) || "Could not discard it. Nothing changed."
+        })
+    }
     // Open the Composer only once the Store holds the draft: it fills its fields from there.
     function tryOpen() {
         if (!waiting || !store.drafts) return
@@ -70,6 +79,16 @@ Item {
     Connections { target: pg.store; function onDraftsChanged() { pg.tryOpen() } }
     Timer { running: pg.visible; interval: 1000; repeat: true; onTriggered: pg.now = Date.now() }
 
+    ConfirmDialog {
+        id: discardDlg
+        title: "Discard this?"
+        message: pg.discarding ? "Cairn forgets " + (pg.discarding.kind === "board" ? "this new board" : "this " + pg.targetText(pg.discarding).toLowerCase())
+            + " and its text. It is not sent and you cannot get it back." : ""
+        confirmText: "Discard"
+        destructive: true
+        onConfirmed: pg.discard(pg.discarding)
+    }
+    property alias discardDialog: discardDlg
     Loader {
         id: dlg
         active: false
@@ -151,6 +170,8 @@ Item {
                 target: pg.targetText(modelData.e)
                 onRetry: pg.retry(modelData.e)
                 onEdit: pg.edit(modelData.e)
+                onDiscard: { pg.discarding = modelData.e; discardDlg.open() }
+                onOpen: pg.openEntry(modelData.e)
             }
         }
         Item { visible: pg.rows.length === 0; Layout.fillHeight: true }

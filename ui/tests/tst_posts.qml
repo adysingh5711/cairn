@@ -93,9 +93,34 @@ TestCase {
         c.post = post(uid, { mod_hidden: true }); compare(c.Accessible.name, "Hidden by a moderator")
         c.post = post(uid, { muted: true }); compare(c.Accessible.name, "You muted this author")
         verify(c.collapsed)
-        compare(buttons(c), ["Show"])
+        compare(buttons(c), ["Show", "Unmute"])
         c.revealed = true
         verify(!c.collapsed)
+    }
+    function test_post_card_unmute_signal_and_no_unmute_without_a_key() {
+        var c = createTemporaryObject(postC, this, { post: post(uid, { muted: true }) })
+        var n = 0
+        c.unmute.connect(function () { n++ })
+        c.post = post(uid, { muted: true })
+        var u = (function find(o) { if (o.objectName === "unmute") return o; for (var i = 0; i < o.children.length; i++) { var r = find(o.children[i]); if (r) return r } return null })(c)
+        mouseClick(u)
+        compare(n, 1)
+        c.post = post({ kind: "alias", name: "Mira", key: null, label: "Mira" }, { muted: true })
+        compare(buttons(c), ["Show"])
+    }
+    function test_sent_chip_shows_after_sending_then_fades_and_old_sent_shows_nothing() {
+        var old = createTemporaryObject(postC, this, { post: post(uid, { state: "sent", mine: true }) })
+        verify(!old.justSent)
+        var c = createTemporaryObject(postC, this, { post: post(uid, { state: "sending", mine: true }) })
+        verify(!c.justSent)
+        c.post = post(uid, { state: "sent", mine: true })
+        verify(c.justSent)
+        compare(c.Accessible.name.indexOf("Sent"), -1)          // the chip is a status chip: found by name below
+        var chip = (function find(o) { if (o.objectName === "sentChip") return o; for (var i = 0; i < o.children.length; i++) { var r = find(o.children[i]); if (r) return r } return null })(c)
+        verify(chip.visible)
+        compare(chip.shownLabel, "Sent")
+        c.justSent = false
+        tryVerify(function () { return !chip.visible })
     }
     function test_post_card_actions_follow_ownership() {
         var c = createTemporaryObject(postC, this, { post: post(uid) })

@@ -8,7 +8,7 @@ import "../src/theme"
 
 Window {
     id: win
-    width: 1400; height: 1450; visible: true
+    width: 1400; height: 1560; visible: true
     readonly property var args: Qt.application.arguments.slice(Qt.application.arguments.indexOf("--") + 1)
     color: Tokens.t.page
     Component.onCompleted: Tokens.scheme = args[0] === "light" ? "light" : "dark"
@@ -43,6 +43,7 @@ Window {
     readonly property var posts: [
         post(uid, "Root post body. Keys rotate per board when you pick that mode in Accounts, and old posts keep the key they were signed with.", { edited: true }),
         post(aliasUid, "My own post, still being prepared. The chip marks it, the text stays at full contrast.", { mine: true, state: "mining" }),
+        post(aliasUid, "Just sent. For five seconds the chip says Sent and the line below confirms it, then both fade.", { mine: true, state: "sent" }),
         post(alias, "Queued and signed by a name only.", { mine: true, state: "queued" }),
         post(anon, "Anonymous and mine: no Edit, no Retract, because the key is gone.", { mine: true, state: "sending" }),
         post(uid2, "Refused by the board.", { mine: true, state: "failed" }),
@@ -74,6 +75,7 @@ Window {
                     required property int index
                     Layout.fillWidth: true; post: modelData; now: win.now
                     revealed: index === win.posts.length - 1
+                    Component.onCompleted: if (modelData.state === "sent") justSent = true
                 }
             }
         }

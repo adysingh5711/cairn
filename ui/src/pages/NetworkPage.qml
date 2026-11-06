@@ -1,4 +1,5 @@
-// Network status (spec 6 Network): everything network_status reports, in words. Plain text, no ornament.
+// Network status (spec 6 Network): everything network_status reports, in words. Plain words first; the technical terms (Delivery link, peers,
+// counters, dropped, errors) sit in a "Technical details" fold. Plain text, no ornament.
 // Link state comes from the Store (it also drives the banner). Peers: Delivery does not report them, and the page says so.
 pragma ComponentBehavior: Bound
 import QtQuick
@@ -6,12 +7,14 @@ import QtQuick.Layouts
 import "../components"
 import "../theme"
 import "../js/Format.js" as F
+import "../js/Words.js" as W
 
 Item {
     id: pg
     required property var store
     property real now: Date.now()
     property bool droppedOpen: false
+    property bool detailsOpen: false
     readonly property var n: store.network
     readonly property var c: n && n.counters ? n.counters : ({})
     readonly property var drop: c.dropped || ({})
@@ -87,10 +90,9 @@ Item {
                         wrapMode: Text.Wrap
                     }
                 }
+                Text { objectName: "linkLine"; Layout.fillWidth: true; text: W.linkLine[pg.store.linkState] || ""; color: Tokens.t.fg; font.pixelSize: Tokens.sizes.body; wrapMode: Text.Wrap }
                 Rectangle { Layout.fillWidth: true; height: 1; color: Tokens.t.bd }
-                Row2 { key: "Delivery link"; value: !pg.n ? "" : ({ Connected: "connected", PartiallyConnected: "partly connected", Disconnected: "disconnected" })[pg.n.connection] || "starting" }
-                Row2 { key: "Storage"; value: pg.n && pg.n.store_error ? "not answering" : "ok" }
-                Row2 { key: "Peers"; value: pg.n && typeof pg.n.peers === "number" ? String(pg.n.peers) : "not reported by Delivery"; muted: !(pg.n && typeof pg.n.peers === "number") }
+                Row2 { key: "Older posts"; value: pg.n && pg.n.store_error ? "not answering right now" : "can be loaded" }
                 RowLayout {
                     Layout.fillWidth: true
                     spacing: Tokens.space.lg
@@ -100,7 +102,7 @@ Item {
                         spacing: Tokens.space.sm
                         Text {
                             objectName: "catchText"
-                            text: pg.store.catchingUp ? F.plural(pg.store.catchUpCount, "new post") + " from Storage so far" : "up to date"
+                            text: pg.store.catchingUp ? F.plural(pg.store.catchUpCount, "new post") + " from the archive so far" : "up to date"
                             color: Tokens.t.fg
                             font.pixelSize: Tokens.sizes.body
                             font.features: { "tnum": 1 }
@@ -114,7 +116,21 @@ Item {
                         }
                     }
                 }
-                Row2 { objectName: "queueRow"; key: "Queue"; value: pg.n && pg.n.outbox_pending > 0 ? F.plural(pg.n.outbox_pending, "post") + " waiting to send" : "nothing waiting" }
+                Row2 { objectName: "queueRow"; key: "Waiting to send"; value: pg.n && pg.n.outbox_pending > 0 ? F.plural(pg.n.outbox_pending, "post") + " waiting to send" : "nothing waiting" }
+                FrameButton {
+                    objectName: "detailsBtn"
+                    text: "Technical details"; iconName: pg.detailsOpen ? "chevd" : "chev"; kind: "ghost"
+                    Layout.alignment: Qt.AlignLeft
+                    Accessible.description: pg.detailsOpen ? "Expanded" : "Collapsed"
+                    onClicked: pg.detailsOpen = !pg.detailsOpen
+                }
+                ColumnLayout {
+                    objectName: "details"
+                    visible: pg.detailsOpen
+                    Layout.fillWidth: true
+                    spacing: Tokens.space.lg
+                Row2 { key: "Delivery link"; value: !pg.n ? "" : ({ Connected: "connected", PartiallyConnected: "partly connected", Disconnected: "disconnected" })[pg.n.connection] || "starting" }
+                Row2 { key: "Peers"; value: pg.n && typeof pg.n.peers === "number" ? String(pg.n.peers) : "not reported by Delivery"; muted: !(pg.n && typeof pg.n.peers === "number") }
                 Row2 {
                     objectName: "counters"
                     key: "Counters"
@@ -176,6 +192,7 @@ Item {
                     label: "Last errors"
                     text: pg.errors !== "" ? pg.errors : "No errors."
                     mono: true
+                }
                 }
             }
         }

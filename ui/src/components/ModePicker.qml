@@ -1,13 +1,13 @@
 // "Post as" (LP-0026 reply modes, spec 6 Composer): As you, Under a name, Anonymous, plus the account and its rotation hint.
 // `who` is exactly what core thread_create / reply_create take. The note of the chosen mode is always on screen, never a tooltip.
-// lastModes (board -> who) is remembered here and persisted by the page: bind it in, and save it when lastModesChanged fires.
+// lastModes (board -> who) is remembered here. The Composer seeds it (saved board -> uid|alias|anonymous wins) and saves modeChosen back.
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Layouts
 import "../theme"
 import "../js/Core.js" as Core
 import "../js/Format.js" as F
+import "../js/Words.js" as W
 
 ColumnLayout {
     id: mp
@@ -44,18 +44,7 @@ ColumnLayout {
         : (mode === "alias" ? "alias_uid_" : "uid_") + (F.timeDays(policy) >= 0 ? "time" : policy === "per_thread" ? "per_thread" : policy === "never" ? "never" : "per_board")
     readonly property string note: noteText(noteKey)
     readonly property string fingerprint: preview && preview.fingerprint ? preview.fingerprint : ""
-    function noteText(k) {
-        var days = F.timeDays(policy)
-        var key = k.indexOf("alias_uid_") === 0 ? k.slice(10) : k.indexOf("uid_") === 0 ? k.slice(4) : ""
-        var name = k.indexOf("alias_uid_") === 0 ? "Readers see this name together with " : "Readers see "
-        if (k === "anonymous") return "No name and no key. This post cannot be edited or retracted. Your network address can still be seen by the network. This device remembers that the post is yours so you can see it as yours; no one else can link it to you."
-        if (k === "alias") return "Readers see this name with no key. Anyone can post under the same name. Posts under one name on one board can be linked to each other."
-        if (key === "per_board") return name + "a key that is new for this board. Your posts on other boards do not match it."
-        if (key === "per_thread") return name + "a key that is new for each thread. Your posts in other threads do not match it."
-        if (key === "never") return name + "the same key on every board. Anyone can link all your posts."
-        if (key === "time") return name + "a key that changes every " + F.plural(days > 0 ? days : 1, "day") + ". Posts made in the same period can be linked."
-        return ""
-    }
+    function noteText(k) { return W.modeNote(k, F.timeDays(policy)) }
     // Ask the core again whenever the account, its policy, the board or the mode changes.
     readonly property string previewKey: (account ? account.id + ":" + policy + ":" + (account.epoch || 0) : "") + "|" + board + "|" + mode + "|" + showUid
     onPreviewKeyChanged: refresh()
@@ -77,8 +66,14 @@ ColumnLayout {
         mode = m.mode || "uid"; aliasName = m.name || ""; showUid = !!m.show_uid
         restoring = false
     }
+    function seed(saved) {
+        var m = Object.assign({}, lastModes)
+        Object.keys(saved).forEach(function (b) { m[b] = { mode: saved[b], name: "", show_uid: false } })
+        lastModes = m; restore()
+    }
     function choose(i) { mode = modes[i].id; cards.itemAt(i).forceActiveFocus() }
-    onWhoChanged: if (!restoring) { var m = Object.assign({}, lastModes); m[board] = who; lastModes = m }
+    signal modeChosen(string board, string mode)   // the person picked a mode for this board (not a restore): the Composer saves it
+    onWhoChanged: if (!restoring) { var m = Object.assign({}, lastModes); m[board] = who; lastModes = m; modeChosen(board, mode) }
     onBoardChanged: restore()
     Component.onCompleted: { restore(); refresh() }
 
@@ -122,7 +117,6 @@ ColumnLayout {
                         color: "transparent"; border.width: 2; border.color: Tokens.t.focus
                     }
                 }
-                MotifPlaque { anchors.fill: parent; anchors.margins: 4; inset: 0; visible: card.on }
                 Row {
                     anchors.centerIn: parent
                     spacing: Tokens.space.sm
@@ -177,30 +171,7 @@ ColumnLayout {
             countOver: mp.aliasBytes > mp.maxAlias
             error: mp.aliasBytes > mp.maxAlias ? mp.problem : ""
         }
-        CheckBox {
-            id: showId
-            text: "Show my id with this name"
-            checked: mp.showUid
-            onToggled: mp.showUid = checked
-            spacing: Tokens.space.sm
-            focusPolicy: Qt.StrongFocus
-            indicator: Rectangle {
-                implicitWidth: 18; implicitHeight: 18
-                y: (showId.height - height) / 2
-                radius: Tokens.radii.chip
-                color: showId.checked ? Tokens.t.primary : Tokens.t.field
-                border.width: showId.visualFocus ? 2 : 1
-                border.color: showId.visualFocus ? Tokens.t.focus : Tokens.t.ctlBd
-                Icon { visible: showId.checked; anchors.centerIn: parent; name: "check"; size: 14; color: Tokens.t.onPrimary }
-            }
-            contentItem: Text {
-                leftPadding: showId.indicator.width + showId.spacing
-                text: showId.text
-                color: Tokens.t.fg
-                font.pixelSize: Tokens.sizes.body
-                verticalAlignment: Text.AlignVCenter
-            }
-        }
+        FrameCheck { text: "Show my id with this name"; checked: mp.showUid; onToggled: mp.showUid = checked }
     }
     RowLayout {
         Layout.fillWidth: true

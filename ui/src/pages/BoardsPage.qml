@@ -5,6 +5,7 @@ import QtQuick
 import QtQuick.Layouts
 import "../components"
 import "../theme"
+import "../js/Words.js" as W
 
 Item {
     id: pg
@@ -19,11 +20,20 @@ Item {
     })
     readonly property var rows: preparing.map(function (e) { return { id: "", name: e.title, description: "", pending: true } })
         .concat((boards || []).map(function (b) { return Object.assign({ pending: false }, b) }))
-    readonly property bool empty: boards !== null && rows.length === 0
+    // "No boards yet" is a verdict: only once the link has been online and caught up for settleMs. Before that the page says what it waits for.
+    property int settleMs: 4000
+    property bool settled: false
+    readonly property bool online: store.linkState === "online"
+    onOnlineChanged: if (online) settleTimer.restart(); else { settleTimer.stop(); settled = false }
+    Component.onCompleted: if (online) settleTimer.restart()
+    Timer { id: settleTimer; interval: pg.settleMs; onTriggered: pg.settled = true }
+    readonly property bool nothing: boards !== null && rows.length === 0
+    readonly property bool empty: nothing && settled
+    readonly property bool waiting: nothing && !settled
     readonly property real colWidth: Math.min(Tokens.size.boards, width)
     property alias dialog: newBoard
     focus: true
-    Keys.onPressed: function (e) { if (e.key === Qt.Key_N && !e.modifiers && !empty) { newBoard.open(); e.accepted = true } }
+    Keys.onPressed: function (e) { if (e.key === Qt.Key_N && !e.modifiers && !pg.empty) { newBoard.open(); e.accepted = true } }
 
     ColumnLayout {
         x: (pg.width - pg.colWidth) / 2
@@ -68,12 +78,22 @@ Item {
             visible: pg.empty
             Layout.alignment: Qt.AlignHCenter
             Layout.topMargin: Tokens.space.x3
-            lead: "No boards yet."
+            lead: W.boardsEmpty
+            hint: W.boardsHint
             actionText: "Start the pile"
             onAction: newBoard.open()
             MotifCairn { size: 64; open: true }
         }
-        Item { visible: pg.empty || pg.boards === null; Layout.fillHeight: true }
+        EmptyState {
+            objectName: "waiting"
+            visible: pg.waiting
+            Layout.alignment: Qt.AlignHCenter
+            Layout.topMargin: Tokens.space.x3
+            lead: W.boardsWait[pg.store.linkState] || W.boardsWait.connecting
+            hint: pg.store.linkState === "offline" ? "" : W.boardsHint
+            MotifCairn { size: 64; open: true }
+        }
+        Item { visible: pg.nothing || pg.boards === null; Layout.fillHeight: true }
     }
     NewBoardDialog { id: newBoard; store: pg.store }
 }

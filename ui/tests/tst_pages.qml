@@ -51,10 +51,29 @@ TestCase {
         compare(m.crumbs.join(), "Boards")
     }
 
-    function test_empty_boards() {
+    function test_empty_boards_only_after_the_link_has_settled() {
         fake.boards = []
         var m = make()
-        verify(m.stack.currentItem.empty)
+        var pg = m.stack.currentItem
+        verify(!pg.empty)                                      // online, but only just
+        verify(pg.waiting)
+        tryVerify(function () { return pg.empty }, 6000)
+        verify(pg.waiting === false)
+    }
+    function test_no_empty_verdict_while_connecting_or_offline() {
+        fake.boards = []
+        fake.net = { link: "Down", link_error: null }
+        var m = make()
+        var pg = m.stack.currentItem
+        pg.settleMs = 10
+        verify(pg.waiting && !pg.empty)
+        compare(find(pg, "waiting").lead, "Connecting to the Logos network…")
+        fake.net = { link: "Down", link_error: "no relay" }
+        m.store.fetchNow("network")
+        tryCompare(m.store, "linkState", "offline")
+        compare(find(pg, "waiting").lead, "You are offline. Boards appear when you reconnect.")
+        wait(50)
+        verify(!pg.empty)
     }
 
     function test_rail_click_and_shortcuts() {
@@ -207,7 +226,7 @@ TestCase {
         var gate = m.children.filter(function (c) { return c.form !== undefined })[0]
         verify(gate.visible)
         compare(gate.step, 0)
-        gate.step = 1
+        gate.step = 2
         compare(gate.form.nameField.text, "")
         gate.form.nameField.text = "Mira"
         gate.form.policy = "never"
@@ -215,7 +234,7 @@ TestCase {
         compare(JSON.stringify(fake.last("account_create").args), JSON.stringify(["Mira", "never"]))
         verify(!m.needsAccount)
         verify(m.onboarding)            // the backup step is still on screen
-        compare(gate.step, 2)
+        compare(gate.step, 3)
         gate.done()
         verify(!m.onboarding)
     }

@@ -94,6 +94,11 @@ Item {
         Core.mute(store.bridge, post.author.key, function (r) { if (!(r && r.ok === true)) pg.error = F.errorText(r) || "Could not mute this author." })
     }
 
+    function unmute(post) {
+        error = ""
+        Core.unmute(store.bridge, post.author.key, function (r) { if (!(r && r.ok === true)) pg.error = F.errorText(r) || "Could not unmute this author." })
+    }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: Tokens.space.lg
@@ -158,6 +163,7 @@ Item {
                         onEdit: pg.askEdit(pg.rootPost)
                         onRetract: pg.askRetract(pg.rootPost)
                         onMute: pg.mute(pg.rootPost)
+                        onUnmute: pg.unmute(pg.rootPost)
                     }
                     MotifRule { visible: !pg.empty; Layout.fillWidth: true; Layout.topMargin: Tokens.space.sm }
                     Text {
@@ -204,6 +210,7 @@ Item {
                 onEdit: pg.askEdit(reply.post)
                 onRetract: pg.askRetract(reply.post)
                 onMute: pg.mute(reply.post)
+                onUnmute: pg.unmute(reply.post)
             }
         }
     }

@@ -45,10 +45,11 @@ Window {
             { title: "Outbox loading", kind: "outboxLoading", w: 704, h: 400 }],
         onboarding: [
             { title: "Onboarding 1: welcome", kind: "ob0", w: 1000, h: 640 },
-            { title: "Onboarding 2: name and key policy", kind: "ob1", w: 1000, h: 760 },
-            { title: "Onboarding 2, narrow and short", kind: "ob1", w: 704, h: 520 },
-            { title: "Onboarding 3: backup reminder", kind: "ob2", w: 1000, h: 560 },
-            { title: "Onboarding 3, backup made", kind: "ob2done", w: 704, h: 560 }],
+            { title: "Onboarding 2: the three ways to post", kind: "obModes", w: 1000, h: 760 },
+            { title: "Onboarding 3: name and key policy", kind: "ob1", w: 1000, h: 760 },
+            { title: "Onboarding 3, narrow and short", kind: "ob1", w: 704, h: 520 },
+            { title: "Onboarding 4: backup reminder", kind: "ob2", w: 1000, h: 560 },
+            { title: "Onboarding 4, backup made", kind: "ob2done", w: 704, h: 560 }],
         accounts: [
             { title: "Accounts", kind: "acc", w: 1432, h: 330 },
             { title: "Accounts, narrow", kind: "acc", w: 704, h: 330 },
@@ -73,7 +74,9 @@ Window {
     readonly property var pageTiles: [
         { title: "Boards, with a board being prepared", kind: "boards", w: 1432, h: 480 },
         { title: "Board", kind: "board", w: 1432, h: 520 },
-        { title: "Boards, empty", kind: "boardsEmpty", w: 704, h: 400 },
+        { title: "Boards, empty and the link is up", kind: "boardsEmpty", w: 704, h: 440 },
+        { title: "Boards, empty while connecting (no verdict yet)", kind: "boardsWait", w: 704, h: 440 },
+        { title: "How Cairn works (from the rail)", kind: "help", w: 704, h: 760 },
         { title: "Board, empty", kind: "boardEmpty", w: 704, h: 400 },
         { title: "Loading and connecting", kind: "loading", w: 704, h: 400 },
         { title: "Board loading", kind: "boardLoading", w: 704, h: 400 },
@@ -105,7 +108,9 @@ Window {
                     host: core; autoPoll: false
                     Component.onCompleted: {
                         var k = tile.modelData.kind
-                        core.boards = k === "boardsEmpty" ? [] : win.boards
+                        core.boards = k === "boardsEmpty" || k === "boardsWait" ? [] : win.boards
+                        if (k === "boardsWait") core.net = { link: "Down", link_error: null }
+                        if (k === "set") core.mutes = [{ key: "aa11", fingerprint: "aa11", label: "Moss (aa11bb22cc33)" }, { key: "bb22", fingerprint: "bb22", label: "uid 9c01aabbccdd" }]
                         core.threads = k === "boardEmpty" ? [] : win.threads
                         core.accounts = k === "onboarding" ? [] : core.accounts
                         if (k === "boards") core.outbox = [{ key: "k1", kind: "board", state: "mining", title: "Seed swap" }, { key: "k2", kind: "reply", state: "queued" }]
@@ -131,7 +136,7 @@ Window {
                         if (k.indexOf("outbox") === 0) main.go("outbox")
                         if (k.indexOf("ob") === 0) {
                             var ob = main.children.filter(function (c) { return c.form !== undefined })[0]
-                            ob.step = k === "ob0" ? 0 : k === "ob1" ? 1 : 2
+                            ob.step = k === "ob0" ? 0 : k === "obModes" ? 1 : k === "ob1" ? 2 : 3
                             if (k === "ob2" || k === "ob2done") ob.form.name = "Personal"
                             ob.backedUp = k === "ob2done"
                         }
@@ -142,7 +147,9 @@ Window {
                         if (k === "accExport") tile.show(main.stack.currentItem.exportDialog, function (d) { d.password = "correct horse"; d.submit() })
                         if (k === "accImport") tile.show(main.stack.currentItem.importDialog, function (d) {
                             d.blob = "cairn-acct-1:Zm9vYmFy"; d.password = "wrong password"; d.submit() })
-                        if (k === "netBad") main.stack.currentItem.droppedOpen = true
+                        if (k === "netBad") { main.stack.currentItem.droppedOpen = true; main.stack.currentItem.detailsOpen = true }
+                        if (k === "boardsEmpty") main.stack.currentItem.settled = true
+                        if (k === "help") tile.show(main.helpDialog, function (d) {})
                         if (k === "board" || k === "boardEmpty" || k === "boardLoading") openBoard("b1", "Rust help")
                         if (k === "boardLoading") store.board = null
                         if (k === "catching" || k === "netCatch") { store.catchUpCount = 120; store.catchingUp = true }

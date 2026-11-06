@@ -81,12 +81,46 @@ TestCase {
 
     function test_retry_only_when_it_can_retry_and_edit_only_for_threads_and_replies() {
         var m = open()
-        compare(buttons(row(m, "o1")).join(), "Edit")                   // refused: the board said no, so no Retry
-        compare(buttons(row(m, "o2")).join(), "Retry now,Edit")
+        compare(buttons(row(m, "o1")).join(), "Edit,Discard")           // refused: the board said no, so no Retry, but it can go
+        compare(buttons(row(m, "o2")).join(), "Retry now,Edit,Discard")
         compare(buttons(row(m, "o3")).join(), "Edit")                   // still preparing: can go back to a draft
         compare(buttons(row(m, "o4")).join(), "")
         compare(buttons(row(m, "o6")).join(), "")                        // an edit of a post has no Composer to come back to
-        compare(buttons(row(m, "o7")).join(), "")
+        compare(buttons(row(m, "o7")).join(), "Open")                  // sent: on the network, opens its thread
+        compare(buttons(row(m, "o8")).join(), "Open")                  // a sent retraction opens the thread it was in
+    }
+
+    function test_discard_asks_first_then_calls_the_core_and_refreshes() {
+        var m = open()
+        var pg = m.stack.currentItem
+        row(m, "o1").discard()
+        pg.discarding = row(m, "o1").entry
+        pg.discardDialog.open()
+        tryVerify(function () { return pg.discardDialog.opened })
+        verify(pg.discardDialog.message.indexOf("not sent") > 0)
+        compare(fake.last("outbox_discard"), null)             // nothing happens before the confirm
+        pg.discardDialog.confirmed()
+        compare(JSON.stringify(fake.last("outbox_discard").args), JSON.stringify(["o1"]))
+        compare(pg.error, "")
+        pg.discardDialog.close()
+    }
+    function test_discard_error_is_shown_and_sent_row_opens_the_thread() {
+        var m = open()
+        fake.actionReply = { ok: false, error: { code: "not_found", message: "no such outbox entry" } }
+        m.stack.currentItem.discard(row(m, "o1").entry)
+        verify(m.stack.currentItem.error.indexOf("no such outbox entry") > 0)
+        fake.threadData = null
+        row(m, "o7").open()
+        compare(m.page, "boards")
+        compare(m.stack.depth, 3)
+        compare(m.store.threadId, "t1")
+        compare(m.crumbs[1], "Rust help")
+    }
+    function test_preparing_row_explains_itself() {
+        var m = open()
+        var r = row(m, "o3")
+        compare(r.info.label, "Preparing")
+        verify(r.Accessible.name.length > 0)
     }
 
     function test_retry_now_calls_the_core_and_refreshes() {

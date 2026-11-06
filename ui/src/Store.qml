@@ -19,6 +19,9 @@ QtObject {
     property var outbox: null
     property var drafts: null
     property var network: null
+    // prefs_get: {theme, reduce_motion, last_modes, rail_collapsed}; null until fetched. mutes: mutes_list rows, fetched on first use (Settings).
+    property var prefs: null
+    property var mutes: null
     // The open board and thread. Pages call openBoard / openThread; "" closes. *Error is a plain sentence or "".
     property string boardId: ""
     property var board: null
@@ -89,6 +92,7 @@ QtObject {
             if (tag === "board:*" || tag === "board:" + boardId) want.push("board")
             else if (tag === "thread:*" || tag === "thread:" + threadId) want.push("thread")
             else if (tag === "outbox") { want.push("outbox"); want.push("thread") }
+            else if (tag === "boards" && mutes !== null) { want.push("boards"); want.push("mutes") }
             else if (tag.indexOf("board:") !== 0 && tag.indexOf("thread:") !== 0) want.push(tag)
         }
         var seen = {}
@@ -109,6 +113,8 @@ QtObject {
         else if (name === "outbox") Core.outboxList(bridge, done)
         else if (name === "drafts") Core.draftsList(bridge, done)
         else if (name === "network") Core.networkStatus(bridge, done)
+        else if (name === "prefs") Core.prefsGet(bridge, done)
+        else if (name === "mutes") Core.mutesList(bridge, done)
         else if (name === "board" && boardId !== "") Core.boardView(bridge, boardId, done)
         else if (name === "thread" && threadId !== "") Core.threadView(bridge, threadId, done)
         else then()
@@ -128,6 +134,8 @@ QtObject {
         else if (name === "outbox") outbox = r.entries
         else if (name === "drafts") drafts = r.drafts
         else if (name === "network") { network = r; watchCatchUp(r) }
+        else if (name === "prefs") prefs = r.prefs
+        else if (name === "mutes") mutes = r.mutes
         else setView(name, r, "")
         refreshed(name)
     }
@@ -170,6 +178,13 @@ QtObject {
     function openThread(id) {
         threadId = id; thread = null; threadError = ""
         if (id !== "" && bridge) fetchNow("thread")
+    }
+    // Change a setting: the new value shows at once, the core keeps it (prefs.json). A failed save only means it is gone after a restart.
+    function setPref(patch) {
+        var next = Object.assign({}, prefs || {}, patch)
+        if (patch.last_modes) next.last_modes = Object.assign({}, (prefs || {}).last_modes || {}, patch.last_modes)
+        prefs = next
+        if (bridge) Core.prefsSet(bridge, patch, function (r) { if (r && r.ok === true && r.prefs) prefs = r.prefs })
     }
     // Used right after a page opens a view. If a tick is running, the view is queued behind it, so there is still one call at a time.
     function fetchNow(name) {

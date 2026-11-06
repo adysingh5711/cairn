@@ -6,6 +6,7 @@ import QtQuick.Layouts
 import "../theme"
 import "../js/Core.js" as Core
 import "../js/Format.js" as F
+import "../js/Words.js" as W
 
 ColumnLayout {
     id: cp
@@ -18,7 +19,6 @@ ColumnLayout {
     property string notice: ""                    // why the text came back (Refused), shown above the fields
     property string draftId: ""                   // set by Edit from the Outbox
     property bool autofocus: true
-    property alias lastModes: picker.lastModes
     property alias title: titleField.text
     property alias text: body.text
     property alias picker: picker
@@ -65,7 +65,18 @@ ColumnLayout {
         draftNote = "Draft restored"
     }
     Connections { target: cp.store; function onDraftsChanged() { cp.restore() } }
-    Component.onCompleted: { restore(); if (autofocus) focusFirst() }
+    // The last mode of each board comes back from the saved preferences (once, when they arrive) and goes back there when it changes.
+    property bool modesSeeded: false
+    property bool ready: false                    // false at start-up and while seeding: the picker's own values are not a choice
+    function seedModes() {
+        var saved = store && store.prefs ? store.prefs.last_modes || {} : null
+        if (modesSeeded || !saved) return
+        modesSeeded = true
+        var r = ready; ready = false
+        picker.seed(saved); ready = r
+    }
+    Connections { target: cp.store; function onPrefsChanged() { cp.seedModes() } }
+    Component.onCompleted: { restore(); seedModes(); ready = true; if (autofocus) focusFirst() }
     function edited() { if (!loading) { touched = true; error = ""; saver.restart() } }
     onTitleChanged: edited()
     onTextChanged: edited()
@@ -145,6 +156,17 @@ ColumnLayout {
         bridge: cp.bridge()
         accounts: cp.store && cp.store.accounts ? cp.store.accounts : []
         board: cp.board
+        onModeChosen: function (b, mode) {
+            if (b !== "" && cp.store && cp.ready && cp.store.prefs && (cp.store.prefs.last_modes || {})[b] !== mode) cp.store.setPref({ last_modes: ({ [b]: mode }) })
+        }
+    }
+    Text {
+        objectName: "preparingHint"
+        Layout.fillWidth: true
+        text: W.preparingAhead
+        color: Tokens.t.ph
+        font.pixelSize: Tokens.sizes.small
+        wrapMode: Text.Wrap
     }
     Banner { visible: cp.error !== ""; Layout.fillWidth: true; kind: "danger"; text: cp.error }
     RowLayout {
