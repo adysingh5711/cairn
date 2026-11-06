@@ -59,16 +59,32 @@ The Store layer did this work (`received_store` counted 8). We did not test a pr
 2. After a new board was mined, Boards showed it twice: once as "Preparing" (the Outbox entry) and once as a real board. See `real-a-board-created.png`.
    Fix: `ui/src/pages/BoardsPage.qml`. A "Preparing" row is hidden when its board id is already in the list. New test: `test_mined_board_is_listed_once` in `ui/tests/tst_pages.qml`.
 
+## Fixed after the first run: stuck "sending", rail icon, base size
+1. A board's Outbox entry stayed "sending" for over 2 minutes in 2 of 3 runs (logs of those runs are gone).
+   - What it was not: request id mapping and lost events in the normal flow. A run with timestamped tracing in `cairn_core` (every send, request id, route and Delivery event) showed every `messagePropagated` and `messageSent` reach the core within 1 ms of Delivery logging it, and every own post map to its outbox key before the outcome was read. The `subscription LOST` warnings in the kept log are at shutdown (after `CAIRNRR DONE`), not mid-run. In that log the board turned "sent" within the driver's 15 s sampling window.
+   - Root cause: the outbox trusted one source only, Delivery's send events, and waited 120 s before it acted on silence. The SDK states that events fired while it re-arms a lost subscription are dropped ("unrecoverable"). One dropped event left the entry "sending" for 2 minutes, then it was sent again and could wait again with no end.
+   - Fix (`logic/src/outbox.rs`, `src/net.rs`): (a) our own event coming back from the network, live or from the Store, marks its entry Sent. The trace shows Delivery echoes our own message to our subscription about when it reports `messagePropagated`. (b) `Sending` with no answer goes back to `Queued` after 30 s, not 120 s, and goes out again with the same bytes and id (receivers dedupe). (c) After 6 tries with no answer the entry is Failed ("no answer from the network") with Retry, not "sending" for ever.
+   - Tests: `lost_send_events_never_leave_an_entry_sending` (outbox) and `a_post_whose_send_events_are_lost_turns_sent_when_it_comes_back` (two nodes on the fake bus with send events dropped; fails without the fix).
+2. The Cairn tile in the Basecamp rail was a plain square. The manifest path was right (`icons/cairn.png` becomes `assets/icon.png`, as for Pukaar). The PNG itself was a flat placeholder. It is now the cairn mark (`MotifCairn`, gold on transparent, 256 px).
+3. `Tokens.px(n)` is now `n * max(1, baseSize / 13)`. At Basecamp's 13 pt base, body text is 14 px and chips are 12 px, as designed. A larger system font scales up; nothing scales below the design.
+
+### Three runs after the fix (2026-11-06)
+| Run | Board | Thread | Reply (B) | B saw board / thread | A saw reply |
+|---|---|---|---|---|---|
+| 1 | sent, 1 try | sent in 4.0 s, 1 try | sent in 5.5 s | 8.0 s / 15.5 s | 93.5 s from start |
+| 2 | sent, 1 try | sent in 3.5 s, 1 try | sent in 10.5 s | 8.5 s / 16.5 s | 102.5 s |
+| 3 | sent, 1 try | sent in 3.5 s, 1 try | sent in 3.5 s | 8.5 s / 16.5 s | 98.0 s |
+
+Every entry reached "sent" with one try, in every run. The driver samples the Outbox every 15 s, so the board's exact time is not measured; it was "sent" at the first sample after it was mined. No `subscription LOST` warning during any run.
+
 ## Seen, not fixed
-- In 2 of 3 runs a board's Outbox entry stayed "sending" for over 2 minutes. The Delivery log said the message was propagated. In the other run it turned "sent" within about 60 s. The thread and reply entries always turned "sent" in about 4 s. A possible cause: the log shows `subscription LOST` warnings for `messagePropagated`, `messageSent` and `messageError` from `cairn_core`. Events that arrive during a re-arm are lost. The board still reached B. Next step: in `core/rust-lib/src/net.rs`, let a "sending" entry expire to a re-check (for example match against the Delivery send state at each tick).
-- The Cairn tile in the Basecamp rail shows a plain grey-blue square, not the Cairn icon. Check that `icons/cairn.png` is in the package and that the manifest `icon` path is right.
 - The public network keeps old boards. Each run adds one more "Trailhead" board. The driver takes the first one in the list (the most recent). A clean run needs no cleanup.
 - Basecamp itself logs `Failed to CREATE_NODE ... Should create metadata store` for its own `storage_module`. It is not from Cairn.
 
 ## Real fonts and sizes in Basecamp
 From the driver log:
 - `Tokens.baseSize` is 13 (not 10, not 14). The system font is `.AppleSystemUIFont` at 13 pt.
-- `Tokens.px(14)` is therefore 13. All sizes are about 7% smaller than the 14 px design. Body text is 13 px. The hero is 37 px, h1 is 28 px.
+- Before the fix `Tokens.px(14)` was therefore 13, and all sizes were about 7% smaller than the 14 px design. Now `px(14)` is 14 (see above).
 - Serif is "Hoefler Text" (the second name in the list; "Iowan Old Style" is not installed). Sans is `.AppleSystemUIFont`. Mono is `monospace`.
 - The dark theme was on, because the system was dark. The view was 1503 by 861 points. The rail is open, and the wide margin is used.
 - Hoefler Text looks right in the screenshots. The small caps "Cairn" in the rail and the board titles read well.
