@@ -22,13 +22,21 @@ Window {
                                retracted: false, muted: false, mod_hidden: false, state: null, mine: false }, extra || {})
     }
     readonly property var boards: [
-        { id: "b1", name: "Rust help", description: "Ask anything about the core.", threads: 42, created_ms: 1, last_ms: now - 300000 },
-        { id: "b2", name: "Logos testnet 0.4", description: "Notes from people running a node on the new testnet.", threads: 9, created_ms: 1, last_ms: now - 7200000 },
+        { id: "b1", name: "Rust help", description: "Ask anything about the core.", threads: 42, created_ms: 1, last_ms: now - 300000, unread: 3 },
+        { id: "b2", name: "Logos testnet 0.4", description: "Notes from people running a node on the new testnet.", threads: 9, created_ms: 1, last_ms: now - 7200000, unread: 12 },
         { id: "b3", name: "Garden", description: "", threads: 0, created_ms: 1, last_ms: now - 86400000 * 3 }]
     readonly property var threads: [
-        th(uid, "How do I rotate keys?", "I set per-board but the old posts still show the previous key. Is that expected?"),
+        th(uid, "How do I rotate keys?", "I set per-board but the old posts still show the previous key. Is that expected?", { unread: 2 }),
         th(aliasUid, "Per-board keys and old posts", "Sent a test post a minute ago.", { state: "sending", mine: true, replies: 0 }),
-        th(anon, "A question nobody can trace back to me", "Short and anonymous.", { replies: 1, last_ms: now - 86400000 })]
+        th(anon, "A question nobody can trace back to me", "Short and anonymous.", { replies: 1, last_ms: now - 86400000, new: true })]
+    function hit(kind, text, word, author, ago) {
+        var at = text.toLowerCase().indexOf(word)
+        return { kind: kind, board: "b1", thread: "t1", post: "r2", snippet: { text: text, matches: [[at, at + word.length]] }, author: author, ms: now - ago }
+    }
+    readonly property var hits: [
+        hit("thread", "Rotating keys per board", "rotat", "Mira", 86400000 * 2),
+        hit("post", "…the old posts keep the key they were signed with, so a rotation only changes new posts.", "rotation", "uid 9c01aabbccdd", 7200000),
+        hit("post", "Rotation is per board, so café posts and garden posts use different keys.", "rotation", "Anonymous", 300000)]
     // kind: what the tile shows. w: 1432 shows the 220 px rail, 704 the 56 px icon rail.
     readonly property var allTiles: ({
         thread: [
@@ -62,6 +70,16 @@ Window {
             { title: "Network: offline, dropped list open, last errors", kind: "netBad", w: 704, h: 900 },
             { title: "Network: catching up", kind: "netCatch", w: 704, h: 640 },
             { title: "Network loading", kind: "netLoading", w: 704, h: 300 }],
+        unread: [
+            { title: "Boards: unread chips and the rail count", kind: "boards", w: 1432, h: 400 },
+            { title: "Board: Mark all read, unread and New chips", kind: "board", w: 1432, h: 520 },
+            { title: "Boards, narrow with the icon rail badge", kind: "boards", w: 704, h: 400 }],
+        search: [
+            { title: "Search: results, thread titles first", kind: "searchHits", w: 1432, h: 560 },
+            { title: "Search, narrow", kind: "searchHits", w: 704, h: 560 },
+            { title: "Search: inside a board", kind: "searchBoard", w: 1432, h: 420 },
+            { title: "Search: searching", kind: "searchWait", w: 704, h: 320 },
+            { title: "Search: nothing found", kind: "searchNone", w: 704, h: 420 }],
         settings: [
             { title: "Settings", kind: "set", w: 1432, h: 640 },
             { title: "Settings, narrow", kind: "set", w: 704, h: 640 }]
@@ -111,6 +129,7 @@ Window {
                         core.boards = k === "boardsEmpty" || k === "boardsWait" ? [] : win.boards
                         if (k === "boardsWait") core.net = { link: "Down", link_error: null }
                         if (k === "set") core.mutes = [{ key: "aa11", fingerprint: "aa11", label: "Moss (aa11bb22cc33)" }, { key: "bb22", fingerprint: "bb22", label: "uid 9c01aabbccdd" }]
+                        core.boardInfo = Object.assign({}, core.boardInfo, { unread: k === "board" ? 3 : 0 })
                         core.threads = k === "boardEmpty" ? [] : win.threads
                         core.accounts = k === "onboarding" ? [] : core.accounts
                         if (k === "boards") core.outbox = [{ key: "k1", kind: "board", state: "mining", title: "Seed swap" }, { key: "k2", kind: "reply", state: "queued" }]
@@ -152,6 +171,14 @@ Window {
                         if (k === "help") tile.show(main.helpDialog, function (d) {})
                         if (k === "board" || k === "boardEmpty" || k === "boardLoading") openBoard("b1", "Rust help")
                         if (k === "boardLoading") store.board = null
+                        if (k.indexOf("search") === 0) {
+                            core.searchResults = k === "searchNone" ? [] : win.hits
+                            core.holdSearch = k === "searchWait"
+                            main.search.debounceMs = 10
+                            if (k === "searchBoard") openBoard("b1", "Rust help")
+                            main.focusSearch()
+                            main.search.query = k === "searchNone" ? "zebra" : "rotat"
+                        }
                         if (k === "catching" || k === "netCatch") { store.catchUpCount = 120; store.catchingUp = true }
                         if (k === "coreError") store.coreError = "No answer from the core"
                     }

@@ -31,6 +31,8 @@ Item {
     }
 
     Store { id: store; bridge: root.host; autoPoll: root.autoPoll }
+    property alias search: srch
+    SearchState { id: srch; bridge: root.host }
 
     readonly property var rail: [
         { label: "Boards", icon: "board", page: "boards" }, { label: "Outbox", icon: "outbox", page: "outbox" },
@@ -66,6 +68,7 @@ Item {
         : null
 
     function go(p) {
+        closeSearch()
         if (p === page && stack.depth === 1) return
         store.openThread("")
         store.openBoard("")
@@ -84,6 +87,18 @@ Item {
         var t = e.thread || (e.kind === "thread" ? e.id : "")
         if (e.kind !== "board" && t) openThread(t, e.title || "Thread")
     }
+    // A search hit: its thread, scrolled to the post that matched.
+    function openHit(h) {
+        var title = h.kind === "thread" ? h.snippet.text : "Thread"
+        closeSearch()
+        go("boards")
+        var bn = (store.boards || []).filter(function (x) { return x.id === h.board })[0]
+        openBoard(h.board, bn ? bn.name : "Board")
+        store.jumpPost = h.post
+        openThread(h.thread, title)
+    }
+    function focusSearch() { header.bar.focusField() }
+    function closeSearch() { srch.clear(); if (header.bar.field.activeFocus && stack.currentItem) stack.currentItem.forceActiveFocus() }
     // Up one level: Thread -> Board -> Boards. A rail page at the top does nothing.
     function up() {
         if (stack.depth <= 1) return
@@ -95,9 +110,13 @@ Item {
 
     focus: true
     Component.onCompleted: forceActiveFocus()
+    // "/" and Esc reach here only when no text field wanted the key. Esc closes the search first, then goes up a level.
     Keys.onPressed: function (e) {
-        if ((e.key === Qt.Key_Escape || e.key === Qt.Key_Backspace) && !e.modifiers) { up(); e.accepted = true }
+        if (e.text === "/" && !(e.modifiers & ~Qt.ShiftModifier)) { focusSearch(); e.accepted = true }
+        else if (e.key === Qt.Key_Escape && !e.modifiers) { if (srch.active || header.bar.field.activeFocus) closeSearch(); else up(); e.accepted = true }
+        else if (e.key === Qt.Key_Backspace && !e.modifiers) { if (!srch.active) up(); e.accepted = true }
     }
+    Shortcut { sequence: "Ctrl+K"; onActivated: root.focusSearch() }
     Instantiator {
         model: 5
         Shortcut { required property int index; sequence: "Ctrl+" + (index + 1); onActivated: root.go(root.rail[index].page) }
@@ -147,7 +166,8 @@ Item {
                         icon: modelData.icon
                         open: root.railOpen
                         on: root.page === modelData.page
-                        count: modelData.page === "outbox" ? root.pendingCount : 0
+                        count: modelData.page === "outbox" ? root.pendingCount : modelData.page === "boards" ? store.unread : 0
+                        noun: modelData.page === "boards" ? "unread" : "pending"
                         onActivated: root.go(modelData.page)
                     }
                 }
@@ -185,48 +205,34 @@ Item {
                 Layout.fillWidth: true; Layout.leftMargin: root.margin; Layout.rightMargin: root.margin
                 implicitHeight: 2; color: Tokens.t.lapis.fg
             }
-            // Same column as the pages, so the crumbs line up with the title. A single crumb repeats the page title: hidden.
-            RowLayout {
-                visible: root.crumbs.length > 1
+            HeaderBar {
+                id: header
                 Layout.fillWidth: true
                 Layout.maximumWidth: Tokens.size.boards
                 Layout.alignment: Qt.AlignHCenter
-                Layout.margins: root.margin
-                Layout.bottomMargin: Tokens.space.md
-                spacing: Tokens.space.sm
-                Accessible.role: Accessible.Grouping
-                Accessible.name: "You are here: " + root.crumbs.join(", ")
-                Repeater {
-                    model: root.crumbs
-                    RowLayout {
-                        id: crumb
-                        required property string modelData
-                        required property int index
-                        readonly property bool last: index === root.crumbs.length - 1
-                        spacing: Tokens.space.sm
-                        Text {
-                            objectName: "crumb" + crumb.index
-                            text: crumb.modelData
-                            color: crumb.last ? Tokens.t.fg : Tokens.t.accent
-                            font.pixelSize: Tokens.sizes.small
-                            font.weight: crumb.last ? Font.DemiBold : Font.Normal
-                            font.underline: !crumb.last && link.hovered
-                            Layout.maximumWidth: 320
-                            elide: Text.ElideRight
-                            Accessible.role: crumb.last ? Accessible.StaticText : Accessible.Link
-                            HoverHandler { id: link; cursorShape: crumb.last ? Qt.ArrowCursor : Qt.PointingHandCursor }
-                            TapHandler { enabled: !crumb.last; onTapped: root.upTo(crumb.index + 1) }
-                        }
-                        Icon { visible: !crumb.last; name: "chev"; size: 12; color: Tokens.t.ph }
-                    }
-                }
-                Item { Layout.fillWidth: true }
+                Layout.leftMargin: root.margin; Layout.rightMargin: root.margin
+                Layout.topMargin: Tokens.space.lg; Layout.bottomMargin: Tokens.space.md
+                crumbs: root.crumbs
+                search: srch
+                boardId: root.inBoard ? store.boardId : ""
+                onUpTo: function (d) { root.upTo(d) }
+                onMove: function (d) { results.move(d) }
+                onChoose: results.choose()
+            }
+            SearchPage {
+                id: results
+                visible: srch.active
+                Layout.fillWidth: true; Layout.fillHeight: true
+                Layout.leftMargin: root.margin; Layout.rightMargin: root.margin
+                search: srch
+                boards: store.boards || []
+                onOpened: function (h) { root.openHit(h) }
             }
             StackView {
                 id: stack
                 Layout.fillWidth: true; Layout.fillHeight: true
                 Layout.leftMargin: root.margin; Layout.rightMargin: root.margin
-                Layout.topMargin: root.crumbs.length > 1 ? 0 : root.notice ? Tokens.space.lg : root.margin
+                visible: !srch.active
                 initialItem: boardsC
                 onCurrentItemChanged: if (currentItem) currentItem.forceActiveFocus()
                 pushEnter: slideIn

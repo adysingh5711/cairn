@@ -29,6 +29,10 @@ QtObject {
     property string threadId: ""
     property var thread: null
     property string threadError: ""
+    // Unread posts in every board (the rail's Boards badge). Moves when the core says `boards` is dirty (a new post, or a mark_read).
+    readonly property int unread: (boards || []).reduce(function (n, b) { return n + (b.unread || 0) }, 0)
+    // A post id the next opened thread scrolls to (a search hit). The thread page takes it once and clears it.
+    property string jumpPost: ""
 
     // Transport trouble (bridge missing, core not ready, call failed). "" when the last tick went fine.
     property string coreError: ""
@@ -185,6 +189,16 @@ QtObject {
         if (patch.last_modes) next.last_modes = Object.assign({}, (prefs || {}).last_modes || {}, patch.last_modes)
         prefs = next
         if (bridge) Core.prefsSet(bridge, patch, function (r) { if (r && r.ok === true && r.prefs) prefs = r.prefs })
+    }
+    // Mark a thread or a whole board read. The core tags boards, the board and the thread dirty; the views are also refetched now so the chips clear at once.
+    function markRead(kind, id) {
+        if (!bridge || id === "") return
+        Core.markRead(bridge, kind, id, function (r) {
+            if (!(r && r.ok === true)) return
+            fetchNow("boards")
+            if (boardId !== "") fetchNow("board")
+            if (threadId !== "") fetchNow("thread")
+        })
     }
     // Used right after a page opens a view. If a tick is running, the view is queued behind it, so there is still one call at a time.
     function fetchNow(name) {

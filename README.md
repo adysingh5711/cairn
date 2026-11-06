@@ -27,6 +27,7 @@ Taken from a real run of two Basecamp profiles (`docs/real-run.md`). The theme f
 | Three reply modes | Each post has a mode. "As you" shows your key. "Under a name" shows an alias, with your key id as an option. "Anonymous" shows no id and uses a one-time key. | `Who::{Uid, Alias, Anonymous}` in `event.rs`, `ui/src/components/ModePicker.qml` |
 | Identity rotation | An account has a rotation policy: Never, per board (the default), per thread, or time based (every N days). "Rotate now" starts a new epoch. An identity preview shows the key you are about to use. | `Policy` in `keys.rs`, `PolicyPicker.qml` |
 | Offline catch-up | Four layers fill the gaps, see below. | `docs/m0-findings.md`, `docs/history-node.md` |
+| Unread markers and search | A quiet "3 unread" chip on boards and threads, "New" on threads you never opened, a count on the Boards item, and "Mark all read". A thread opens at its first unread post. Search (press `/` or Ctrl/Cmd+K) looks through the posts on this device, all boards or one, and opens the match. | `ui/src/SearchState.qml`, `SearchPage.qml`, `logic/src/unread.rs` |
 | Failed send keeps the text | A post goes into a saved outbox first. A failed post stays there with Retry, Edit and Discard. Drafts are saved. | `logic/src/outbox.rs`, Outbox page |
 | No network flood | Proof of work for each post, send budgets, intake limits and receive caps. | `logic/src/budget.rs`, `logic/src/pow.rs`, Network page |
 | Basecamp GUI | Two packages: `cairn_ui` (QML) and `cairn_core` (Rust). | `ui/`, `core/` |

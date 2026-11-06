@@ -20,6 +20,8 @@ QtObject {
     property var mutes: []                     // mutes_list rows {key, fingerprint, label}
     property var prefs: ({ theme: "system", reduce_motion: false, last_modes: ({}), rail_collapsed: false })
     property var searchResults: []             // search answer rows {kind, board, thread, post, snippet:{text, matches}, author, ms}
+    property bool holdSearch: false            // search replies wait in `held` (call each function to answer)
+    property var held: []
     property var preview: null                 // identity_preview answer; null: worked out from the account policy (previewFor)
     property string rev: "2"
     property var dirty: ["boards", "accounts", "outbox", "network", "drafts", "board:*", "thread:*"]
@@ -53,7 +55,10 @@ QtObject {
         else if (method === "outbox_list") r.entries = outbox
         else if (method === "drafts_list") r.drafts = drafts
         else if (method === "mutes_list") r.mutes = mutes
-        else if (method === "search") r.results = searchResults
+        else if (method === "search") {
+            r.results = typeof searchResults === "function" ? searchResults(args[0], args[1]) : searchResults
+            if (holdSearch) { held.push(function () { cb(JSON.stringify(r)) }); return }
+        }
         else if (method === "prefs_get") r.prefs = prefs
         else if (method === "prefs_set") { prefs = Object.assign({}, prefs, JSON.parse(args[0])); r.prefs = prefs }
         else if (method === "identity_preview") r = previewFor(args)

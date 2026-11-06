@@ -16,6 +16,7 @@ Item {
     readonly property var view: store.board
     readonly property var info: view ? view.board : null
     readonly property var threads: view ? view.threads : []
+    readonly property int unread: info ? info.unread || 0 : 0
     readonly property bool empty: view !== null && threads.length === 0
     readonly property bool syncing: store.linkState === "connecting" || store.linkState === "catchingUp"
     readonly property real colWidth: Math.min(Tokens.size.boards, width)
@@ -67,6 +68,15 @@ Item {
                         elide: Text.ElideRight
                     }
                 }
+            }
+            // Nothing is marked read by opening a board: only this button does it.
+            FrameButton {
+                objectName: "markAllRead"
+                Layout.alignment: Qt.AlignTop
+                visible: pg.unread > 0
+                text: "Mark all read"; kind: "ghost"
+                Accessible.description: F.unreadText(pg.unread)
+                onClicked: pg.store.markRead("board", pg.store.boardId)
             }
             FrameButton {
                 Layout.alignment: Qt.AlignTop

@@ -2,6 +2,7 @@
 import QtQuick
 import QtQuick.Layouts
 import "../theme"
+import "../js/Format.js" as F
 
 Rectangle {
     id: item
@@ -10,6 +11,7 @@ Rectangle {
     property bool on: false
     property bool open: true                      // the rail shows labels
     property int count: 0
+    property string noun: "pending"               // what the count counts, for the accessible name: "3 pending", "3 unread"
     signal activated()
 
     Layout.fillWidth: true
@@ -21,7 +23,7 @@ Rectangle {
         if (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space) { item.activated(); e.accepted = true }
     }
     Accessible.role: Accessible.PageTab
-    Accessible.name: label + (count > 0 ? ", " + count + " pending" : "")
+    Accessible.name: label + (count > 0 ? ", " + count + " " + noun : "")
     Accessible.selected: on
     Accessible.onPressAction: item.activated()
     HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
@@ -45,7 +47,7 @@ Rectangle {
         y: item.open ? (parent.height - height) / 2 : 2
         width: Math.max(height, badge.implicitWidth + 8); height: 16; radius: 8
         color: Tokens.t.lapis.bg; border.width: 1; border.color: Tokens.t.lapis.fg
-        Text { id: badge; anchors.centerIn: parent; text: item.count; color: Tokens.t.lapis.fg; font.pixelSize: Tokens.sizes.cap; font.features: { "tnum": 1 } }
+        Text { id: badge; anchors.centerIn: parent; text: F.countText(item.count); color: Tokens.t.lapis.fg; font.pixelSize: Tokens.sizes.cap; font.features: { "tnum": 1 } }
     }
     Rectangle {
         visible: item.activeFocus

@@ -13,6 +13,7 @@ Rectangle {
     signal opened()
 
     readonly property int threads: board.threads || 0
+    readonly property int unread: pending ? 0 : board.unread || 0
     readonly property string meta: F.plural(threads, "thread") + (threads > 0 && board.last_ms ? " · active " + F.ago(board.last_ms, now) : "")
 
     implicitHeight: body.implicitHeight + 2 * Tokens.space.lg
@@ -27,7 +28,7 @@ Rectangle {
         if (!pending && (e.key === Qt.Key_Return || e.key === Qt.Key_Enter || e.key === Qt.Key_Space)) { row.opened(); e.accepted = true }
     }
     Accessible.role: Accessible.ListItem
-    Accessible.name: pending ? board.name + ", preparing" : board.name + ", " + meta
+    Accessible.name: pending ? board.name + ", preparing" : board.name + ", " + meta + (unread > 0 ? ", " + F.unreadText(unread) : "")
     Accessible.description: board.description || ""
     Accessible.onPressAction: if (!pending) row.opened()
 
@@ -61,6 +62,7 @@ Rectangle {
                 maximumLineCount: 1
             }
         }
+        UnreadChip { count: row.unread; Layout.alignment: Qt.AlignVCenter }
         StoneSettle { visible: row.pending; Layout.alignment: Qt.AlignVCenter }
         StatusChip { visible: row.pending; info: F.outboxState("mining") }
         Text {

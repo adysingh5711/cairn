@@ -35,6 +35,12 @@ Item {
     property var target: null                    // the post an Edit or Retract is about
     property bool waiting: false                 // Reply was pressed before the Store had fetched drafts
     property alias list: list
+    // Unread: the page scrolls to the first unread post once (or to a search hit's post), and marks the thread read after readMs
+    // open, or when the reader scrolls to the end. A later unread post (it arrived while the page is open) starts the wait again.
+    property int readMs: 1500
+    property bool placed: false
+    property alias readTimer: readTimer
+    readonly property var firstUnread: view ? view.first_unread || null : null
     property alias replyDialog: replyDlg
     property alias editDialog: editor
     property alias retractDialog: confirm
@@ -43,7 +49,24 @@ Item {
     // ---- list model: one row per reply, updated in place ----
     ListModel { id: lm }
     onRepliesChanged: sync()
-    Component.onCompleted: sync()
+    Component.onCompleted: { sync(); arrive() }
+    onViewChanged: arrive()
+    function arrive() { if (view && !placed) { placed = true; readTimer.restart(); Qt.callLater(place) } }
+    onFirstUnreadChanged: if (firstUnread) readTimer.restart()
+    function targetIndex() {
+        var id = store.jumpPost || firstUnread
+        for (var i = 0; id && i < replies.length; i++) if (replies[i].post.id === id) return i
+        return -1                                   // the root post, nothing unread, or a post that is not here: stay at the top
+    }
+    function place() {
+        var i = targetIndex()
+        store.jumpPost = ""
+        if (i < 0) return
+        list.scrolled = true                        // the header growing must not pull the list back up
+        list.positionViewAtIndex(i, ListView.Beginning)
+    }
+    function markRead() { if (view) store.markRead("thread", store.threadId) }
+    Timer { id: readTimer; interval: pg.readMs; onTriggered: pg.markRead() }
     function sync() {
         var rs = replies
         for (var i = 0; i < rs.length; i++) {
@@ -135,6 +158,7 @@ Item {
             // The header grows once its text has laid out: until the reader scrolls, keep the top (the title) in view.
             property bool scrolled: false
             onMovementStarted: scrolled = true
+            onAtYEndChanged: if (atYEnd && scrolled) pg.markRead()
             header: Item {
                 width: list.width
                 height: head.implicitHeight + Tokens.space.md

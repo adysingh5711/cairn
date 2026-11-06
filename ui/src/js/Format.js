@@ -166,3 +166,25 @@ function backupError(r) {
     if (r && r.error && r.error.code === "invalid") return "This is not a Cairn backup, or it is damaged. Paste the whole text."
     return errorText(r) || "Something went wrong. Try again."
 }
+
+// "3 unread" for a chip or an accessible name; "99+" is the largest number shown.
+function countText(n) { return n > 99 ? "99+" : String(n) }
+function unreadText(n) { return countText(n) + " unread" }
+
+// A search snippet as StyledText: html-escaped, the matched parts bold (and in `color` when given). `matches` are UTF-16 [start, end)
+// offsets into `text`, which is what a JS string indexes by, so slices line up even with emoji or accents. Bad or overlapping ranges are skipped.
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
+function highlight(text, matches, color) {
+    text = text || ""
+    var ms = (matches || []).filter(function (m) { return m && m[0] >= 0 && m[1] > m[0] && m[0] < text.length })
+        .sort(function (a, b) { return a[0] - b[0] })
+    var out = "", at = 0
+    for (var i = 0; i < ms.length; i++) {
+        var s = ms[i][0], e = Math.min(ms[i][1], text.length)
+        if (s < at) continue
+        var open = color ? "<b><font color=\"" + color + "\">" : "<b>"
+        out += esc(text.slice(at, s)) + open + esc(text.slice(s, e)) + (color ? "</font></b>" : "</b>")
+        at = e
+    }
+    return out + esc(text.slice(at))
+}

@@ -19,6 +19,8 @@ Rectangle {
     readonly property bool collapsed: reason !== "" && !revealed
     readonly property var pending: F.pendingInfo(entry && entry.state === thread.state ? entry : thread.state)
     readonly property int replies: thread.replies || 0
+    readonly property int unread: thread.unread || 0
+    readonly property bool fresh: !!thread.new
 
     implicitHeight: collapsed ? mutedRow.implicitHeight + 2 * Tokens.space.sm : body.implicitHeight + 2 * Tokens.space.lg
     radius: Tokens.radii.card
@@ -34,7 +36,7 @@ Rectangle {
     Accessible.role: Accessible.ListItem
     Accessible.name: collapsed ? reason
         : thread.title + ", by " + F.authorLabel(thread.author) + ", " + (replies === 0 ? "no replies" : F.plural(replies, "reply", "replies"))
-          + (pending ? ", " + pending.label : "")
+          + (fresh ? ", new" : unread > 0 ? ", " + F.unreadText(unread) : "") + (pending ? ", " + pending.label : "")
     Accessible.description: F.clip(thread.preview, 140)
     Accessible.onPressAction: if (!collapsed) row.opened()
 
@@ -78,6 +80,7 @@ Rectangle {
                     background: Rectangle { color: Tokens.t.tipBg; border.color: Tokens.t.tipBd; radius: Tokens.radii.ctl }
                 }
             }
+            UnreadChip { count: row.unread; isNew: row.fresh }
             Text {
                 text: row.replies === 0 ? "No replies" : F.plural(row.replies, "reply", "replies")
                 color: Tokens.t.muted
