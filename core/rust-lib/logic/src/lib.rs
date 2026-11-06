@@ -7,6 +7,7 @@ pub mod budget;
 pub mod event;
 pub mod hlc;
 pub mod keys;
+pub mod outbox;
 pub mod persist;
 pub mod pow;
 pub mod reducer;
