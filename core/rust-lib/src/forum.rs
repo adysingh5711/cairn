@@ -1,5 +1,5 @@
 //! Forum operations of cairn_core: accounts, boards, threads, replies, drafts, outbox, local only
-//! (the network glue is M2-b2). All rules live in `cairn_logic`; this file composes them, keeps the
+//! (the network glue is `net.rs`). All rules live in `cairn_logic`; this file composes them, keeps the
 //! state behind one lock, and shapes JSON (architecture 3.5). Posting mines proof-of-work on a
 //! worker thread: the call answers at once with the outbox entry in `mining`, and the event is
 //! signed, inserted into the replica and queued when the worker is done.
@@ -45,7 +45,7 @@ fn rej(r: Reject) -> E {
     }
 }
 
-fn now_ms() -> u64 {
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
 }
 
@@ -97,24 +97,26 @@ pub struct Job {
 }
 
 pub struct Forum {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     pow: Pow,
-    replica: Replica,
-    log: Log,
+    pub(crate) replica: Replica,
+    pub(crate) log: Log,
     local: Local,
-    ob: Outbox,
+    pub(crate) ob: Outbox,
     jr: Journal,
     accts: Vec<Account>,
     /// Ids of events we authored, anonymous ones included (their one-time key is gone). Persisted.
     mine: BTreeSet<Id>,
-    hlc: Hlc,
+    pub(crate) hlc: Hlc,
+    /// Network glue state (`net.rs`).
+    pub(crate) net: crate::net::Net,
     /// Posts to mine, picked up by `call` after the lock-held operation returns.
     jobs: Vec<Job>,
 }
 
 pub type Shared = Arc<Mutex<Option<Forum>>>;
 
-fn lock(s: &Shared) -> MutexGuard<'_, Option<Forum>> {
+pub(crate) fn lock(s: &Shared) -> MutexGuard<'_, Option<Forum>> {
     s.lock().unwrap_or_else(|e| e.into_inner())
 }
 
@@ -253,7 +255,7 @@ impl Forum {
         };
         let mut hlc = Hlc::default();
         replica.iter().for_each(|e| hlc.observe(e.u.hlc));
-        Ok(Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, hlc, jobs: vec![] })
+        Ok(Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![] })
     }
 
     /// Entries left `Mining` by a restart get their job again. One that cannot be rebuilt goes back to a draft.
@@ -273,7 +275,7 @@ impl Forum {
         let _ = self.commit();
     }
 
-    fn commit(&mut self) -> Result<(), E> {
+    pub(crate) fn commit(&mut self) -> Result<(), E> {
         self.jr.commit(&mut self.ob).map_err(internal)
     }
 
@@ -661,7 +663,7 @@ impl Forum {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::CairnCoreModule;
     use cairn_logic::pow::leading_zero_bits;
@@ -672,11 +674,11 @@ mod tests {
     }
 
     /// Only the board floor counts: mining takes no time.
-    const FAST: Pow = Pow { bits: |_, min| min, check: floor };
+    pub(crate) const FAST: Pow = Pow { bits: |_, min| min, check: floor };
 
-    struct Dir(PathBuf);
+    pub(crate) struct Dir(pub PathBuf);
     impl Dir {
-        fn new(name: &str) -> Dir {
+        pub(crate) fn new(name: &str) -> Dir {
             let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
             Dir(std::env::temp_dir().join(format!("cairn-forum-{name}-{}-{t}", std::process::id())))
         }
@@ -687,13 +689,13 @@ mod tests {
         }
     }
 
-    fn open(d: &Dir) -> crate::Cairn {
+    pub(crate) fn open(d: &Dir) -> crate::Cairn {
         let c = crate::Cairn::default();
         install(&c.f, &d.0, FAST);
         c
     }
 
-    fn j(s: String) -> Value {
+    pub(crate) fn j(s: String) -> Value {
         let v: Value = serde_json::from_str(&s).unwrap();
         assert_eq!(v["ok"], true, "{s}");
         v
@@ -706,7 +708,7 @@ mod tests {
     }
 
     /// Wait until nothing is mining.
-    fn settle(c: &mut crate::Cairn) {
+    pub(crate) fn settle(c: &mut crate::Cairn) {
         let t = Instant::now();
         while j(c.outbox_list())["entries"].as_array().unwrap().iter().any(|e| e["state"] == "mining") {
             assert!(t.elapsed() < Duration::from_secs(10), "mining did not finish");
@@ -714,12 +716,12 @@ mod tests {
         }
     }
 
-    fn who(mode: &str, name: &str, show_uid: bool) -> String {
+    pub(crate) fn who(mode: &str, name: &str, show_uid: bool) -> String {
         json!({ "mode": mode, "name": name, "show_uid": show_uid }).to_string()
     }
 
     /// An account, a board, and a thread by `Uid`. Returns (account, board, thread).
-    fn setup(c: &mut crate::Cairn) -> (String, String, String) {
+    pub(crate) fn setup(c: &mut crate::Cairn) -> (String, String, String) {
         let acct = j(c.account_create("Asha".into(), "per_board".into()))["account"]["id"].as_str().unwrap().to_string();
         j(c.board_create(acct.clone(), "General".into(), "Anything".into()));
         settle(c);

@@ -13,6 +13,7 @@ pub mod pow;
 pub mod reducer;
 pub mod replica;
 pub mod store;
+pub mod sync;
 pub mod wire;
 
 use serde_json::{json, Value};
@@ -35,6 +36,8 @@ pub const MAX_PAYLOAD: usize = 16 * 1024;
 const INBOX_MAX: usize = 1000;
 const SEEN_MAX: usize = 4096;
 const SENDS_MAX: usize = 64;
+const NET_MAX: usize = 2000;
+const OUTCOMES_MAX: usize = 256;
 
 /// The createNode config. Plain Delivery: no Reliable Channels (`entryLayer` messaging),
 /// light node, and mix preferred (falls back to the plain path when mix is unusable).
@@ -114,9 +117,18 @@ impl SendState {
 pub struct Msg {
     pub hash: String,
     pub topic: String,
-    pub text: String,
+    /// Raw bytes: wire messages are binary.
+    pub payload: Vec<u8>,
     pub source: String,
     pub ts: i64,
+}
+
+impl Msg {
+    /// For the `poll` JSON.
+    #[must_use]
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&self.payload).into_owned()
+    }
 }
 
 pub struct State {
@@ -133,6 +145,10 @@ pub struct State {
     inbox: VecDeque<Msg>,
     seen: HashSet<String>,
     seen_order: VecDeque<String>,
+    /// The forum's copy of the inbox: `poll` drains `inbox`, the forum drains this one.
+    net_in: VecDeque<Msg>,
+    /// Final-ish send events (propagated, sent, error) of tracked sends, for the forum's outbox.
+    outcomes: VecDeque<(String, SendState)>,
 }
 
 impl Default for State {
@@ -150,6 +166,8 @@ impl Default for State {
             inbox: VecDeque::new(),
             seen: HashSet::new(),
             seen_order: VecDeque::new(),
+            net_in: VecDeque::new(),
+            outcomes: VecDeque::new(),
         }
     }
 }
@@ -229,10 +247,14 @@ impl State {
 
     /// Why a send is refused now, as an error reply.
     pub fn check_send(&self, topic: &str, text: &str) -> Result<(), String> {
+        self.check_len(topic, text.len())
+    }
+
+    pub fn check_len(&self, topic: &str, len: usize) -> Result<(), String> {
         if !topic.starts_with(TOPIC_PREFIX) {
             return Err(err_json("invalid", &format!("topic must start with {TOPIC_PREFIX}")));
         }
-        if text.is_empty() || text.len() > MAX_PAYLOAD {
+        if len == 0 || len > MAX_PAYLOAD {
             return Err(err_json("invalid", "text must be 1 byte to 16 KiB"));
         }
         if self.stage != Stage::Ready {
@@ -259,7 +281,13 @@ impl State {
         }
         if let Some((_, cur)) = self.sends.iter_mut().find(|(i, _)| i == id) {
             if s.rank() >= cur.rank() && *cur != s {
-                *cur = s;
+                *cur = s.clone();
+                if s != SendState::Queued {
+                    if self.outcomes.len() >= OUTCOMES_MAX {
+                        self.outcomes.pop_front();
+                    }
+                    self.outcomes.push_back((id.into(), s));
+                }
             }
         }
     }
@@ -279,8 +307,28 @@ impl State {
         if self.inbox.len() >= INBOX_MAX {
             self.inbox.pop_front(); // the UI is not polling: keep the newest
         }
+        if self.net_in.len() >= NET_MAX {
+            self.net_in.pop_front();
+        }
+        self.net_in.push_back(m.clone());
         self.inbox.push_back(m);
         true
+    }
+
+    /// The messages the forum has not read yet.
+    pub fn take_net_in(&mut self) -> Vec<Msg> {
+        self.net_in.drain(..).collect()
+    }
+
+    pub fn take_outcomes(&mut self) -> Vec<(String, SendState)> {
+        self.outcomes.drain(..).collect()
+    }
+
+    /// Link facts for the Network page.
+    #[must_use]
+    pub fn info(&self) -> Value {
+        json!({ "link": format!("{:?}", self.stage), "connection": self.connection, "preset": self.preset,
+                "link_error": self.link_error, "send_error": self.send_error })
     }
 
     /// The `poll` reply: link state, our send states, and the messages since the last poll.
@@ -298,7 +346,7 @@ impl State {
         let messages: Vec<Value> = self
             .inbox
             .drain(..)
-            .map(|m| json!({ "hash": m.hash, "topic": m.topic, "text": m.text, "source": m.source, "ts": m.ts }))
+            .map(|m| json!({ "hash": m.hash, "topic": m.topic, "text": m.text(), "source": m.source, "ts": m.ts }))
             .collect();
         json!({
             "ok": true,
@@ -320,7 +368,7 @@ mod tests {
     use super::*;
 
     fn msg(hash: &str, topic: &str) -> Msg {
-        Msg { hash: hash.into(), topic: topic.into(), text: "hi".into(), source: "live".into(), ts: 1 }
+        Msg { hash: hash.into(), topic: topic.into(), payload: b"hi".to_vec(), source: "live".into(), ts: 1 }
     }
 
     fn ready(now: Instant) -> State {

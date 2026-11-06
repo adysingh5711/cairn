@@ -89,7 +89,7 @@ pub fn parse_page(v: &Value) -> Result<Page, String> {
                     Some(Msg {
                         hash: e["messageHash"].as_str()?.into(),
                         topic: m["contentTopic"].as_str()?.into(),
-                        text: String::from_utf8_lossy(&b64(m["payload"].as_str()?)?).into_owned(),
+                        payload: b64(m["payload"].as_str()?)?,
                         source: "store".into(),
                         ts: m["timestamp"].as_i64().unwrap_or(0),
                     })
@@ -173,7 +173,7 @@ mod tests {
     fn page_decodes_payload_and_marks_source() {
         let p = parse_page(&page(2, Some("0xc"))).unwrap();
         assert_eq!((p.msgs.len(), p.cursor.as_deref()), (2, Some("0xc")));
-        assert_eq!((p.msgs[0].text.as_str(), p.msgs[0].source.as_str(), p.msgs[0].ts), ("hi", "store", 7));
+        assert_eq!((p.msgs[0].text().as_str(), p.msgs[0].source.as_str(), p.msgs[0].ts), ("hi", "store", 7));
         assert_eq!(b64("aGVsbG8gd29ybGQ").unwrap(), b"hello world");
         assert!(parse_page(&json!({ "statusCode": 503, "statusDesc": "busy" })).unwrap_err().contains("busy"));
     }

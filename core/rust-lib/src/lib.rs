@@ -4,6 +4,7 @@
 
 mod forum;
 mod link;
+mod net;
 
 pub trait CairnCoreModule: Send + 'static {
     /// Returns `pong`.
@@ -69,6 +70,11 @@ pub trait CairnCoreModule: Send + 'static {
     /// A failed or mining entry goes back to a draft.
     fn outbox_edit(&mut self, key: String) -> String;
 
+    /// The Network page: `{"ok":true,"link","connection","preset","link_error","send_error","peers":null,"topics":[],
+    /// "boards","last_seen" (Unix ms),"outbox_pending","counters":{sent,deferred,received,received_store,suppressed,
+    /// dropped:{key,board,global,bad_sig,bad_pow,malformed,wrong_topic,full}},"store_error","net_error"}`.
+    fn network_status(&mut self) -> String;
+
     // RustModuleContext comes from the generated scaffold, so unit tests skip it.
     #[cfg(not(test))]
     fn on_context_ready(&mut self, _ctx: &RustModuleContext) {}
@@ -101,7 +107,9 @@ impl CairnCoreModule for Cairn {
     }
 
     fn start(&mut self, preset: String) -> String {
-        link::start(&preset)
+        let r = link::start(&preset);
+        net::tick(&self.f);
+        r
     }
 
     fn send_test(&mut self, topic: String, text: String) -> String {
@@ -109,6 +117,7 @@ impl CairnCoreModule for Cairn {
     }
 
     fn poll(&mut self) -> String {
+        net::tick(&self.f);
         link::poll()
     }
 
@@ -132,15 +141,18 @@ impl CairnCoreModule for Cairn {
         forum::call(&self.f, |f| f.backup_import(&blob, &password))
     }
     fn boards_list(&mut self) -> String {
+        net::tick(&self.f);
         forum::call(&self.f, |f| f.boards_list())
     }
     fn board_create(&mut self, account: String, name: String, description: String) -> String {
         forum::call(&self.f, |f| f.board_create(&account, &name, &description))
     }
     fn board_view(&mut self, board: String) -> String {
+        net::tick(&self.f);
         forum::call(&self.f, |f| f.board_view(&board))
     }
     fn thread_view(&mut self, thread: String) -> String {
+        net::tick(&self.f);
         forum::call(&self.f, |f| f.thread_view(&thread))
     }
     fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String, draft_id: String) -> String {
@@ -165,6 +177,7 @@ impl CairnCoreModule for Cairn {
         forum::call(&self.f, |f| f.drafts_list())
     }
     fn outbox_list(&mut self) -> String {
+        net::tick(&self.f);
         forum::call(&self.f, |f| f.outbox_list())
     }
     fn outbox_retry(&mut self, key: String) -> String {
@@ -172,6 +185,11 @@ impl CairnCoreModule for Cairn {
     }
     fn outbox_edit(&mut self, key: String) -> String {
         forum::call(&self.f, |f| f.outbox_edit(&key))
+    }
+    fn network_status(&mut self) -> String {
+        net::tick(&self.f);
+        let info = link::info();
+        forum::call(&self.f, |f| f.network_status(info))
     }
 }
 

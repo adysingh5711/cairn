@@ -2,7 +2,7 @@
 //! logic crate. Adapted from Pukaar's `create_and_listen`, `delivered`, `flush` and `advance`.
 
 use cairn_logic::store::{self, STORE_PEERS};
-use cairn_logic::{delivery_cfg, err_json, Stage, State, Step, DEFAULT_TOPIC, TOPIC_PREFIX};
+use cairn_logic::{delivery_cfg, err_json, SendState, Stage, State, Step, DEFAULT_TOPIC, TOPIC_PREFIX};
 use serde_json::json;
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -16,7 +16,7 @@ fn shared() -> MutexGuard<'static, State> {
 
 /// One Delivery step. Never runs in `on_context_ready`: the host authorises our calls to
 /// delivery_module only after that returns. `start` and `poll` call this, so the UI's polling is the clock.
-fn tick() {
+pub(crate) fn tick() {
     let (step, preset) = {
         let s = shared();
         (s.next_step(Instant::now()), s.preset().to_string())
@@ -29,6 +29,10 @@ fn tick() {
         Step::Subscribe => io::subscribe(DEFAULT_TOPIC),
     };
     shared().done(step, r, Instant::now());
+}
+
+pub fn info() -> serde_json::Value {
+    shared().info()
 }
 
 pub fn start(preset: &str) -> String {
@@ -61,6 +65,36 @@ pub fn send_test(topic: &str, text: &str) -> String {
 /// All store queries of one call stop starting new Delivery calls after this long.
 const STORE_BUDGET: Duration = Duration::from_secs(40);
 
+fn now_ms() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+/// Asks the Store peers (in order, first to answer wins) for messages on `topic` since `since_ms`
+/// (at most 48 h back), at most `limit`. `allow` is asked before each page. Err lists why each peer failed.
+fn store_fetch(
+    topic: &str,
+    since_ms: i64,
+    limit: i64,
+    mut allow: impl FnMut() -> bool,
+) -> Result<(&'static str, store::Run), Vec<serde_json::Value>> {
+    let since = store::clamp_since(since_ms, now_ms());
+    let t0 = Instant::now();
+    let mut tried = vec![];
+    for peer in STORE_PEERS {
+        let r = store::run(topic, since, limit.max(1) as usize, |q| {
+            if t0.elapsed() > STORE_BUDGET || !allow() {
+                return Err("budget used up".into());
+            }
+            io::store_query(q, peer)
+        });
+        match r {
+            Ok(run) => return Ok((peer, run)),
+            Err(e) => tried.push(json!({ "peer": peer, "error": e })),
+        }
+    }
+    Err(tried)
+}
+
 /// Catch-up: asks the Store peers (in order, first to answer wins) for messages on `topic` since
 /// `since_ms`, at most `limit`. They land in the `poll` queue as `source: "store"`, deduped by hash.
 pub fn store_query(topic: &str, since_ms: i64, limit: i64) -> String {
@@ -72,30 +106,52 @@ pub fn store_query(topic: &str, since_ms: i64, limit: i64) -> String {
     if stage != Stage::Ready {
         return err_json("offline", &format!("link is {stage:?}"));
     }
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
-    let since = store::clamp_since(since_ms, now);
-    let t0 = Instant::now();
-    let mut tried = vec![];
-    for peer in STORE_PEERS {
-        let r = store::run(topic, since, limit.max(1) as usize, |q| {
-            if t0.elapsed() > STORE_BUDGET {
-                return Err("budget used up".into());
-            }
-            io::store_query(q, peer)
-        });
-        match r {
-            Ok(run) => {
-                let fetched = run.msgs.len();
-                let mut s = shared();
-                let queued = run.msgs.into_iter().filter(|m| s.receive(m.clone())).count();
-                return json!({ "ok": true, "peer": peer, "pages": run.pages, "fetched": fetched,
-                    "queued": queued, "truncated": run.truncated, "tried": tried })
-                .to_string();
-            }
-            Err(e) => tried.push(json!({ "peer": peer, "error": e })),
+    match store_fetch(topic, since_ms, limit, || true) {
+        Ok((peer, run)) => {
+            let fetched = run.msgs.len();
+            let mut s = shared();
+            let queued = run.msgs.into_iter().filter(|m| s.receive(m.clone())).count();
+            json!({ "ok": true, "peer": peer, "pages": run.pages, "fetched": fetched,
+                "queued": queued, "truncated": run.truncated, "tried": [] })
+            .to_string()
+        }
+        Err(tried) => json!({ "ok": false, "error": { "code": "store", "message": "no Store peer answered" }, "tried": tried }).to_string(),
+    }
+}
+
+/// The real Delivery link, as the forum's glue (`net.rs`) sees it.
+pub struct Live;
+
+impl crate::net::Wirelink for Live {
+    fn ready(&mut self) -> bool {
+        shared().stage() == Stage::Ready
+    }
+    fn subscribe(&mut self, topic: &str) -> Result<(), String> {
+        io::subscribe(topic)
+    }
+    fn send(&mut self, topic: &str, bytes: &[u8]) -> Result<String, String> {
+        // Held over send() so a messageQueued that beats our return waits for track_send.
+        let mut s = shared();
+        s.check_len(topic, bytes.len())?;
+        let id = io::send(topic, bytes)?;
+        s.track_send(&id);
+        Ok(id)
+    }
+    fn take_in(&mut self) -> Vec<cairn_logic::Msg> {
+        shared().take_net_in()
+    }
+    fn take_outcomes(&mut self) -> Vec<(String, SendState)> {
+        shared().take_outcomes()
+    }
+    fn store(&mut self, topic: &str, since_ms: i64) -> Result<Vec<cairn_logic::Msg>, String> {
+        match store_fetch(topic, since_ms, 500, || true) {
+            Ok((_, run)) => Ok(run.msgs),
+            Err(tried) => Err(tried.first().and_then(|t| t["error"].as_str()).unwrap_or("no Store peer answered").to_string()),
         }
     }
-    json!({ "ok": false, "error": { "code": "store", "message": "no Store peer answered" }, "tried": tried }).to_string()
+    fn info(&mut self) -> serde_json::Value {
+        shared().info()
+    }
 }
 
 #[cfg(test)]
@@ -120,7 +176,7 @@ mod io {
 #[cfg(not(test))]
 mod io {
     use super::*;
-    use cairn_logic::{Msg, SendState, DELIVERY_TIMEOUT};
+    use cairn_logic::{Msg, DELIVERY_TIMEOUT};
     use serde_json::Value;
     use crate::delivery_module::DeliveryModuleClient as D;
     use crate::modules;
@@ -180,7 +236,7 @@ mod io {
             shared().receive(Msg {
                 hash: m.message_hash,
                 topic: m.content_topic,
-                text: String::from_utf8_lossy(&m.payload).into_owned(),
+                payload: m.payload.clone(),
                 source: m.source,
                 ts: m.timestamp,
             });
