@@ -1,0 +1,6 @@
+result
+result-*
+rust-lib/target/
+rust-lib/generated/
+# Staged by the builder: nix build github:logos-co/logos-module-builder/0.3.3#rust-sdk-src -o core/logos-rust-sdk-src
+logos-rust-sdk-src

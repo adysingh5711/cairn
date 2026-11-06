@@ -1,0 +1,19 @@
+{
+  "name": "cairn_core",
+  "display_name": "Cairn Core",
+  "version": "0.0.1",
+  "type": "core",
+  "interface": "cdylib",
+  "category": "social",
+  "description": "Core of Cairn, a private forum for Logos",
+  "main": "cairn_core_plugin",
+  "dependencies": ["delivery_module"],
+  "codegen": {
+    "rust": { "crate": "rust-lib", "trait": "CairnCoreModule" }
+  },
+  "nix": {
+    "packages": { "build": [], "runtime": [] },
+    "external_libraries": [],
+    "cmake": { "find_packages": [], "extra_sources": [], "extra_include_dirs": [], "extra_link_libraries": [] }
+  }
+}

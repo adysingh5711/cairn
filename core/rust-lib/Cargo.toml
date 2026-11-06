@@ -1,0 +1,17 @@
+[package]
+name = "cairn_core"
+version = "0.0.1"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# Standalone crate: the empty table keeps cargo from adopting a parent workspace.
+[workspace]
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+serde_json = "1"
+# Staged by the builder (0.3.3) from the same revision as its code generator.
+# Local copy: nix build github:logos-co/logos-module-builder/0.3.3#rust-sdk-src -o logos-rust-sdk-src
+logos-rust-sdk = { path = "../logos-rust-sdk-src" }
