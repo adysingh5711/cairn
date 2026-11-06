@@ -1,0 +1,18 @@
+{
+  "name": "cairn_ui",
+  "display_name": "Cairn",
+  "version": "0.0.1",
+  "type": "ui_qml",
+  "category": "social",
+  "description": "A private forum for Logos",
+  "view": "src/Main.qml",
+  "icon": "icons/cairn.png",
+  "dependencies": ["cairn_core"],
+  "provides": [],
+  "uses": [],
+  "nix": {
+    "packages": { "build": [], "runtime": [] },
+    "external_libraries": [],
+    "cmake": { "find_packages": [], "extra_sources": [], "extra_include_dirs": [], "extra_link_libraries": [] }
+  }
+}
