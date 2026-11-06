@@ -97,7 +97,9 @@ Item {
                     objectName: "snapshotRow"
                     key: "Snapshot"
                     // Best effort: never an error. Without a holder online it just is not there yet.
-                    value: pg.n && pg.n.snapshots && (pg.n.snapshots.imported_refs > 0 || pg.n.snapshots.published > 0) ? "available" : "not available yet"
+                    // While parts are moving: "snapshot: 3 of 9 parts".
+                    value: pg.n && pg.n.snapshots && pg.n.snapshots.parts_total > 0 ? "snapshot: " + pg.n.snapshots.parts_done + " of " + pg.n.snapshots.parts_total + " parts"
+                        : pg.n && pg.n.snapshots && (pg.n.snapshots.imported_refs > 0 || pg.n.snapshots.published > 0) ? "available" : "not available yet"
                 }
                 RowLayout {
                     Layout.fillWidth: true

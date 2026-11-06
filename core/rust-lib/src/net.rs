@@ -53,9 +53,14 @@ pub trait Wirelink {
     fn info(&mut self) -> Value;
     /// Start an upload on a worker thread. Returns the ticket that `blob_done` reports.
     fn blob_put(&mut self, bytes: Vec<u8>) -> u64;
-    /// Start a download of `cid`, checked against `sha256`. Returns the ticket.
-    fn blob_get(&mut self, cid: &str, sha256: [u8; 32]) -> u64;
+    /// Start a download of the snapshot `r` names (manifest CID, whole sha256), checked against it.
+    /// Returns the ticket.
+    fn blob_get(&mut self, r: &SnapshotRef) -> u64;
     fn blob_done(&mut self) -> Vec<(u64, Done)>;
+    /// Parts done and parts in all of the transfer running now; (0, 0) when none.
+    fn blob_progress(&mut self) -> (u32, u32) {
+        (0, 0)
+    }
 }
 
 /// Events dropped on receipt, by reason (the flood caps are counted in `Budget`).
@@ -189,6 +194,8 @@ struct Snap {
     imported_events: u64,
     rejected: u64,
     err: Option<String>,
+    /// Parts done and in all of the transfer running now, as the Network page shows them.
+    parts: (u32, u32),
 }
 
 pub struct Net {
@@ -657,6 +664,7 @@ impl Forum {
     /// One round of the snapshot layer: read finished transfers, find what to publish, start at most
     /// one upload and one download. Nothing here waits for Storage.
     fn net_snapshots(&mut self, link: &mut dyn Wirelink, now: u64) {
+        self.net.snap.parts = link.blob_progress();
         for (t, d) in link.blob_done() {
             match d {
                 Done::Put(r) => self.snap_put_done(link, t, r, now),
@@ -707,8 +715,8 @@ impl Forum {
                 })
                 .min_by_key(|(k, s)| (s.fails, std::cmp::Reverse(k.0)));
             if let Some((k, s)) = pick {
-                let (k, sha) = (k.clone(), s.r.sha256);
-                let t = link.blob_get(&k.2, sha);
+                let (k, r) = (k.clone(), s.r.clone());
+                let t = link.blob_get(&r);
                 self.net.snap.get = Some((t, k));
             }
         }
@@ -854,7 +862,7 @@ impl Forum {
         let n = &self.net;
         let mut h = std::collections::hash_map::DefaultHasher::new();
         (link, format!("{:?}", n.budget.counters), n.subscribed.len(), n.boards.len(), n.received_store).hash(&mut h);
-        (self.snap_state(), n.snap.imported_refs, n.snap.imported_events, n.snap.refs.len(), &n.snap.err).hash(&mut h);
+        (self.snap_state(), n.snap.imported_refs, n.snap.imported_events, n.snap.refs.len(), &n.snap.err, n.snap.parts).hash(&mut h);
         (n.bad.sig, n.bad.pow, n.bad.malformed, n.bad.wrong_topic, n.bad.full, &n.store_err, &n.send_err).hash(&mut h);
         h.finish()
     }
@@ -886,6 +894,7 @@ impl Forum {
         v["snapshots"] = json!({
             "history_node": self.history_node(), "refs": sn.refs.len(), "published": c.snapshots,
             "imported_refs": sn.imported_refs, "imported_events": sn.imported_events, "rejected": sn.rejected,
+            "parts_done": sn.parts.0, "parts_total": sn.parts.1,
         });
         v["store_error"] = json!(self.net.store_err);
         v["net_error"] = json!(self.net.send_err);
@@ -920,6 +929,8 @@ mod tests {
         no_holders: bool,
         gets: u64,
         done: Vec<Vec<(u64, Done)>>,
+        /// What `blob_progress` answers.
+        progress: (u32, u32),
     }
 
     struct Fake(usize, Arc<Mutex<Bus>>);
@@ -987,7 +998,8 @@ mod tests {
             b.done[self.0].push((t, Done::Put(Ok(cid))));
             t
         }
-        fn blob_get(&mut self, cid: &str, sha: [u8; 32]) -> u64 {
+        fn blob_get(&mut self, r: &SnapshotRef) -> u64 {
+            let (cid, sha) = (r.cid.as_str(), r.sha256);
             let mut b = self.1.lock().unwrap();
             b.next += 1;
             let t = b.next;
@@ -1002,6 +1014,9 @@ mod tests {
         }
         fn blob_done(&mut self) -> Vec<(u64, Done)> {
             std::mem::take(&mut self.1.lock().unwrap().done[self.0])
+        }
+        fn blob_progress(&mut self) -> (u32, u32) {
+            self.1.lock().unwrap().progress
         }
     }
 
@@ -1358,6 +1373,20 @@ mod tests {
         run(&mut [&mut a, &mut b, &mut c], &mut t, 120);
         assert_eq!(refs_sent(&bus), [0], "no second announcement for the same day");
         assert_eq!(b.status()["snapshot_state"], "imported");
+    }
+
+    #[test]
+    fn the_network_page_gets_the_parts_done_of_the_running_transfer() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let mut t = start_time();
+        let mut a = publisher(&bus, &mut t);
+        bus.lock().unwrap().progress = (3, 9);
+        run(&mut [&mut a], &mut t, 2);
+        let s = a.status()["snapshots"].clone();
+        assert_eq!((s["parts_done"].as_u64(), s["parts_total"].as_u64()), (Some(3), Some(9)), "{s}");
+        bus.lock().unwrap().progress = (0, 0);
+        run(&mut [&mut a], &mut t, 2);
+        assert_eq!(a.status()["snapshots"]["parts_total"], 0);
     }
 
     #[test]

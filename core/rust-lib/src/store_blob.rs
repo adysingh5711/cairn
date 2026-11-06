@@ -16,6 +16,7 @@
 //!   Add it when snapshots must survive a shared-module restart on a different dir.
 
 use cairn_logic::event::sha256;
+use cairn_logic::snapshot::{self, SnapshotRef, MAX_MANIFEST};
 use logos_rust_sdk::EventData;
 #[cfg(not(test))]
 use logos_rust_sdk::PluginProxy;
@@ -367,10 +368,10 @@ impl Blobs {
         Ok(())
     }
 
-    /// Fetch `cid` into memory. With `want`, the sha256 of the bytes must match it (a snapshot pointer
-    /// carries it). The size is checked before the bytes are read. A checked download then makes sure
-    /// this node holds the data block (`hold`), so that it is a real provider.
-    pub fn download(&self, cid: &str, want: Option<[u8; 32]>) -> Result<Vec<u8>, String> {
+    /// Fetch `cid` into memory, at most `max` bytes. With `want`, the sha256 of the bytes must match it.
+    /// The size is checked before the bytes are read. A checked download then makes sure this node
+    /// holds the data block (`hold`), so that it is a real provider.
+    pub fn download(&self, cid: &str, want: Option<[u8; 32]>, max: usize) -> Result<Vec<u8>, String> {
         let path = self.temp_dir()?.join(format!(
             "down-{}-{}",
             std::process::id(),
@@ -379,8 +380,8 @@ impl Blobs {
         let r = self.with_node(|p, ev| {
             Self::fetch_to(p, ev, cid, &path, false, DOWNLOAD)?;
             let len = std::fs::metadata(&path).map_err(|e| format!("download {cid}: {e}"))?.len();
-            if len == 0 || len > MAX_BLOB as u64 {
-                return Err(format!("download {cid}: {len} bytes, must be 1..={MAX_BLOB}"));
+            if len == 0 || len > max.min(MAX_BLOB) as u64 {
+                return Err(format!("download {cid}: {len} bytes, must be 1..={max}"));
             }
             std::fs::read(&path).map_err(|e| format!("download {cid}: {e}"))
         });
@@ -474,9 +475,9 @@ fn spawn_job(kind: &'static str, work: impl FnOnce(&Blobs) -> Result<Value, Stri
 
 /// The end of a `submit_*` call, read with `take_done`.
 pub enum Done {
-    /// The CID.
+    /// The CID of the manifest.
     Put(Result<String, String>),
-    /// The bytes, already checked against the sha256 given to `submit_get`.
+    /// The snapshot bytes, joined from the parts and checked against the pointer given to `submit_get`.
     Get(Result<Vec<u8>, String>),
 }
 
@@ -500,14 +501,151 @@ fn submit(work: impl FnOnce(&Blobs) -> Done + Send + 'static, fail: fn(String) -
     id
 }
 
-/// Upload on a worker thread; the CID (or the error) comes back through `take_done`.
+/// Upload a snapshot on a worker thread, as parts and a manifest; the manifest CID (or the error)
+/// comes back through `take_done`.
 pub fn submit_put(bytes: Vec<u8>) -> u64 {
-    submit(move |b| Done::Put(b.upload(&bytes)), |e| Done::Put(Err(e)))
+    submit(move |b| Done::Put(publish(b, &bytes, &std::thread::sleep)), |e| Done::Put(Err(e)))
 }
 
-/// Download `cid` on a worker thread, checked against `want`.
-pub fn submit_get(cid: String, want: [u8; 32]) -> u64 {
-    submit(move |b| Done::Get(b.download(&cid, Some(want))), |e| Done::Get(Err(e)))
+/// Download the snapshot that `r` names on a worker thread: manifest, then parts (resuming from the
+/// verified ones on disk). The bytes come back checked against `r`.
+pub fn submit_get(r: SnapshotRef) -> u64 {
+    submit(move |b| Done::Get(fetch(b, &r, &b.dir.join("snap-parts"), &std::thread::sleep)), |e| Done::Get(Err(e)))
+}
+
+// ---- snapshots as parts (docs/m0-findings.md M0-h: Storage moves 8 KiB blobs, 16 KiB and up stall) ----
+
+/// What the part transfer needs from Storage. `Blobs` is the real one; the tests use a map.
+trait Parts {
+    fn put(&self, bytes: &[u8]) -> Result<String, String>;
+    fn get(&self, cid: &str, want: Option<[u8; 32]>, max: usize) -> Result<Vec<u8>, String>;
+    /// Best effort: make this node a provider of checked bytes.
+    fn keep(&self, cid: &str, bytes: &[u8]);
+}
+
+impl Parts for Blobs {
+    fn put(&self, bytes: &[u8]) -> Result<String, String> {
+        self.upload(bytes)
+    }
+    fn get(&self, cid: &str, want: Option<[u8; 32]>, max: usize) -> Result<Vec<u8>, String> {
+        self.download(cid, want, max)
+    }
+    fn keep(&self, cid: &str, bytes: &[u8]) {
+        if let Err(e) = self.hold(cid, bytes) {
+            eprintln!("store_blob: {cid} downloaded but not held: {e}");
+        }
+    }
+}
+
+/// Parts done and parts in all of the transfer in progress (0, 0: none). Read by the Network page.
+static PROGRESS: Mutex<(u32, u32)> = Mutex::new((0, 0));
+
+pub fn progress() -> (u32, u32) {
+    *PROGRESS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn set_progress(done: usize, total: usize) {
+    *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = (done as u32, total as u32);
+}
+
+/// The pause between two parts of an upload: Storage stalled when pushed.
+const PART_PAUSE: Duration = Duration::from_secs(2);
+/// Waits between the tries of one part. Three tries, then the whole transfer fails and the caller's
+/// backoff applies; the verified parts stay on disk.
+const TRY_WAITS: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(15)];
+/// Cached parts of a transfer nobody finished are removed after this long.
+const CACHE_AGE: Duration = Duration::from_secs(24 * 3600);
+
+/// `f` up to three times with the waits of `TRY_WAITS`. Wrong bytes ("mismatch") are not retried.
+fn retry<T>(nap: &dyn Fn(Duration), mut f: impl FnMut() -> Result<T, String>) -> Result<T, String> {
+    let mut last = String::new();
+    for i in 0..=TRY_WAITS.len() {
+        match f() {
+            Ok(v) => return Ok(v),
+            Err(e) if e.contains("mismatch") => return Err(e),
+            Err(e) => last = e,
+        }
+        if let Some(w) = TRY_WAITS.get(i) {
+            nap(*w);
+        }
+    }
+    Err(last)
+}
+
+/// Upload the parts of `bytes` one after another with small pauses, then the manifest. Returns the
+/// manifest CID, which is the CID of the snapshot.
+fn publish(p: &impl Parts, bytes: &[u8], nap: &dyn Fn(Duration)) -> Result<String, String> {
+    let parts = snapshot::split(bytes);
+    let mut cids = Vec::with_capacity(parts.len());
+    set_progress(0, parts.len());
+    for (i, part) in parts.iter().enumerate() {
+        if i > 0 {
+            nap(PART_PAUSE);
+        }
+        cids.push(retry(nap, || p.put(part)).map_err(|e| format!("part {} of {}: {e}", i + 1, parts.len()))?);
+        set_progress(i + 1, parts.len());
+    }
+    nap(PART_PAUSE);
+    let m = snapshot::manifest(bytes, &cids).map_err(|e| format!("manifest: {e:?}"))?;
+    retry(nap, || p.put(&m)).map_err(|e| format!("manifest: {e}"))
+}
+
+/// Download the snapshot named by `r` (its `cid` is the manifest): the manifest, then each part, with
+/// per-part retries (the manifest gets one try). Verified parts are kept in `cache` (named by sha256), so a restart or a second
+/// try fetches only what is missing. Checked by `snapshot::join` against the pointer. Parts are
+/// fetched one at a time: the Storage node lock allows one transfer, and 16 KiB-plus stalls.
+fn fetch(p: &impl Parts, r: &SnapshotRef, cache: &Path, nap: &dyn Fn(Duration)) -> Result<Vec<u8>, String> {
+    let _ = std::fs::create_dir_all(cache);
+    sweep(cache);
+    set_progress(0, 0);
+    let mpath = cache.join(format!("m-{}", r.cid)); // the CID is alphanumeric: `SnapshotRef::sane`
+    let cached = std::fs::read(&mpath).ok().and_then(|b| snapshot::open_manifest(&b, r).ok());
+    let mf = match cached {
+        Some(m) => m,
+        None => {
+            // One try: a ref whose holder is gone costs a download timeout, and the caller's rotation to
+            // the next ref is the retry. Once a manifest is in, a holder exists and the parts get retries.
+            let b = p.get(&r.cid, None, MAX_MANIFEST).map_err(|e| format!("manifest: {e}"))?;
+            let m = snapshot::open_manifest(&b, r).map_err(|e| format!("bad snapshot: manifest {e:?}"))?;
+            let _ = std::fs::write(&mpath, &b);
+            p.keep(&r.cid, &b);
+            m
+        }
+    };
+    let total = mf.parts.len();
+    set_progress(0, total);
+    let mut done = 0;
+    let bytes = snapshot::join(&mf, |i, part| {
+        let file = cache.join(hex(&part.sha256));
+        let b = match std::fs::read(&file).ok().filter(|b| b.len() == part.size as usize && sha256(b) == part.sha256) {
+            Some(b) => b,
+            None => {
+                let b = retry(nap, || p.get(&part.cid, Some(part.sha256), part.size as usize))
+                    .map_err(|e| format!("part {} of {total}: {e}", i + 1))?;
+                let _ = std::fs::write(&file, &b);
+                b
+            }
+        };
+        done += 1;
+        set_progress(done, total);
+        Ok(b)
+    })?;
+    for part in &mf.parts {
+        let _ = std::fs::remove_file(cache.join(hex(&part.sha256)));
+    }
+    let _ = std::fs::remove_file(&mpath);
+    set_progress(0, 0);
+    Ok(bytes)
+}
+
+/// Remove cache files older than `CACHE_AGE`.
+fn sweep(cache: &Path) {
+    for e in std::fs::read_dir(cache).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|a| a > CACHE_AGE);
+        if old {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
 }
 
 pub fn take_done() -> Vec<(u64, Done)> {
@@ -525,7 +663,7 @@ pub fn put_test(text: &str) -> u64 {
 pub fn get_test(cid: &str) -> u64 {
     let cid = cid.to_string();
     spawn_job("get", move |b| {
-        let bytes = b.download(&cid, None)?;
+        let bytes = b.download(&cid, None, MAX_BLOB)?;
         Ok(json!({ "cid": cid, "sha256": hex(&sha256(&bytes)), "bytes": bytes.len(),
             "text": String::from_utf8_lossy(&bytes) }))
     })
@@ -589,5 +727,155 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("job still pending");
+    }
+
+    // ---- snapshot parts, against a map instead of Storage ----
+
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    #[derive(Default)]
+    struct Mem {
+        blobs: RefCell<HashMap<String, Vec<u8>>>,
+        gets: RefCell<Vec<String>>,
+        puts: RefCell<usize>,
+        /// Fail every get of this cid from now on (a holder that went away); `bad` serves wrong bytes.
+        down: RefCell<Vec<String>>,
+        bad: RefCell<Vec<String>>,
+        /// Fail the first n puts and gets (a stall that the retry gets through).
+        flaky: RefCell<usize>,
+    }
+
+    impl Parts for Mem {
+        fn put(&self, bytes: &[u8]) -> Result<String, String> {
+            *self.puts.borrow_mut() += 1;
+            if std::mem::take(&mut *self.flaky.borrow_mut()) > 0 {
+                *self.flaky.borrow_mut() = 0;
+                return Err("upload: timed out waiting for Storage".into());
+            }
+            let cid = format!("z{}", hex(&sha256(bytes))[..20].to_string());
+            self.blobs.borrow_mut().insert(cid.clone(), bytes.to_vec());
+            Ok(cid)
+        }
+        fn get(&self, cid: &str, want: Option<[u8; 32]>, max: usize) -> Result<Vec<u8>, String> {
+            self.gets.borrow_mut().push(cid.to_string());
+            if self.down.borrow().iter().any(|c| c == cid) {
+                return Err("download: timed out waiting for Storage".into());
+            }
+            let mut b = self.blobs.borrow().get(cid).cloned().ok_or("Failed to start download")?;
+            if self.bad.borrow().iter().any(|c| c == cid) {
+                b[0] ^= 1;
+            }
+            if b.len() > max {
+                return Err("too big".into());
+            }
+            match want {
+                Some(w) if sha256(&b) != w => Err(format!("download {cid}: sha256 mismatch")),
+                _ => Ok(b),
+            }
+        }
+        fn keep(&self, _: &str, _: &[u8]) {}
+    }
+
+    /// `PROGRESS` is one static: the tests that move it run one at a time.
+    static SERIAL: Mutex<()> = Mutex::new(());
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn rnd(n: usize) -> Vec<u8> {
+        (0..n).map(|i| (i.wrapping_mul(2654435761) >> 7) as u8).collect()
+    }
+
+    fn pointer_for(bytes: &[u8], manifest_cid: String) -> SnapshotRef {
+        SnapshotRef { board: [1; 32], day: 1, cid: manifest_cid, sha256: sha256(bytes), count: 1, bytes: bytes.len() as u32 }
+    }
+
+    fn tmp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("cairn-parts-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    #[test]
+    fn parts_round_trip_with_pauses_between_uploads_and_progress() {
+        let _g = serial();
+        let bytes = rnd(65_000); // 8 parts
+        let m = Mem::default();
+        let naps = RefCell::new(vec![]);
+        let cid = publish(&m, &bytes, &|d| naps.borrow_mut().push(d)).unwrap();
+        assert_eq!(*m.puts.borrow(), 9, "8 parts and the manifest");
+        assert_eq!(naps.borrow().len(), 8, "a pause before each later part and before the manifest");
+        assert!(m.blobs.borrow().values().all(|b| b.len() <= snapshot::CHUNK), "no blob above 8 KiB");
+        assert_eq!(progress(), (8, 8));
+        let cache = tmp("rt");
+        let got = fetch(&m, &pointer_for(&bytes, cid), &cache, &|_| {}).unwrap();
+        assert_eq!(got, bytes);
+        assert_eq!(progress(), (0, 0), "cleared when done");
+        assert_eq!(std::fs::read_dir(&cache).unwrap().count(), 0, "the cache is emptied after a good join");
+    }
+
+    #[test]
+    fn a_part_that_stalls_is_retried_and_one_that_never_comes_gives_up_and_resumes_later() {
+        let _g = serial();
+        let bytes = rnd(40_000); // 5 parts
+        let m = Mem::default();
+        let cid = publish(&m, &bytes, &|_| {}).unwrap();
+        let r = pointer_for(&bytes, cid);
+        let mf = snapshot::open_manifest(&m.blobs.borrow()[&r.cid].clone(), &r).unwrap();
+        let (third, cache) = (mf.parts[2].cid.clone(), tmp("resume"));
+        // part 3 is unreachable: parts 1 and 2 are fetched and kept, the rest waits
+        m.down.borrow_mut().push(third.clone());
+        let naps = RefCell::new(0);
+        let e = fetch(&m, &r, &cache, &|_| *naps.borrow_mut() += 1).unwrap_err();
+        assert!(e.starts_with("part 3 of 5") && e.contains("timed out"), "{e}");
+        assert_eq!(progress(), (2, 5), "the page can say 2 of 5 parts");
+        assert_eq!(*naps.borrow(), 2, "three tries of the part, two waits");
+        assert_eq!(m.gets.borrow().iter().filter(|c| **c == third).count(), 3);
+        // the holder is back, "after a restart": only parts 3 to 5 and the cached manifest are used
+        m.down.borrow_mut().clear();
+        m.gets.borrow_mut().clear();
+        assert_eq!(fetch(&m, &r, &cache, &|_| {}).unwrap(), bytes);
+        let g = m.gets.borrow().clone();
+        assert_eq!(g.len(), 3, "verified parts and the manifest are not fetched again: {g:?}");
+        assert!(!g.contains(&r.cid) && !g.contains(&mf.parts[0].cid) && !g.contains(&mf.parts[1].cid));
+    }
+
+    #[test]
+    fn a_first_stall_is_retried_for_uploads_and_downloads() {
+        let _g = serial();
+        let bytes = rnd(20_000);
+        let m = Mem::default();
+        *m.flaky.borrow_mut() = 1;
+        let cid = publish(&m, &bytes, &|_| {}).unwrap();
+        assert_eq!(*m.puts.borrow(), 3 + 1 + 1, "three parts, one retry, the manifest");
+        assert_eq!(fetch(&m, &pointer_for(&bytes, cid), &tmp("flaky"), &|_| {}).unwrap(), bytes);
+    }
+
+    #[test]
+    fn wrong_bytes_a_lying_manifest_and_a_missing_manifest_all_fail_cleanly() {
+        let _g = serial();
+        let bytes = rnd(30_000);
+        let m = Mem::default();
+        let cid = publish(&m, &bytes, &|_| {}).unwrap();
+        let r = pointer_for(&bytes, cid);
+        let mf = snapshot::open_manifest(&m.blobs.borrow()[&r.cid].clone(), &r).unwrap();
+        // a holder that serves a changed part: refused at once, not retried, and nothing is cached
+        m.bad.borrow_mut().push(mf.parts[1].cid.clone());
+        let cache = tmp("bad");
+        let e = fetch(&m, &r, &cache, &|_| panic!("a wrong part must not be retried")).unwrap_err();
+        assert!(e.contains("mismatch"), "{e}");
+        m.bad.borrow_mut().clear();
+        // a manifest of some other snapshot behind the pointer's CID
+        let other = rnd(30_001);
+        let ocid = publish(&m, &other, &|_| {}).unwrap();
+        let ob = m.blobs.borrow()[&ocid].clone();
+        m.blobs.borrow_mut().insert(r.cid.clone(), ob);
+        let e = fetch(&m, &r, &tmp("lie"), &|_| panic!("no retry")).unwrap_err();
+        assert!(e.contains("bad snapshot"), "{e}");
+        // nobody has the manifest: one try, then an error, not a hang or a panic
+        let nobody = pointer_for(&bytes, "zNobody".into());
+        let e = fetch(&m, &nobody, &tmp("none"), &|_| {}).unwrap_err();
+        assert!(e.starts_with("manifest:"), "{e}");
     }
 }

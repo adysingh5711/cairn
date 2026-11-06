@@ -155,11 +155,14 @@ impl crate::net::Wirelink for Live {
     fn blob_put(&mut self, bytes: Vec<u8>) -> u64 {
         crate::store_blob::submit_put(bytes)
     }
-    fn blob_get(&mut self, cid: &str, sha256: [u8; 32]) -> u64 {
-        crate::store_blob::submit_get(cid.to_string(), sha256)
+    fn blob_get(&mut self, r: &cairn_logic::snapshot::SnapshotRef) -> u64 {
+        crate::store_blob::submit_get(r.clone())
     }
     fn blob_done(&mut self) -> Vec<(u64, crate::store_blob::Done)> {
         crate::store_blob::take_done()
+    }
+    fn blob_progress(&mut self) -> (u32, u32) {
+        crate::store_blob::progress()
     }
 }
 
