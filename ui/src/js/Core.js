@@ -46,6 +46,10 @@ function retract(b, account, board, target, done) { call(b, "retract", [account,
 function mute(b, key, done) { call(b, "mute", [key], done) }
 function unmute(b, key, done) { call(b, "unmute", [key], done) }
 function mutesList(b, done) { call(b, "mutes_list", [], done) }
+// Read marks (per device): `kind` is "thread" or "board". Views carry `unread` (and `new` on thread rows, `first_unread` on a thread).
+function markRead(b, kind, id, done) { call(b, "mark_read", [kind, id], done) }
+// Local search: {ok, results:[{kind:"thread"|"post", board, thread, post, snippet:{text, matches:[[start,end]]}, author, ms}]}; `board` "" for all.
+function search(b, query, board, done) { call(b, "search", [query, board || ""], done) }
 // `patch` is an object with any of {theme, reduce_motion, last_modes, rail_collapsed}; only those keys change.
 function prefsGet(b, done) { call(b, "prefs_get", [], done) }
 function prefsSet(b, patch, done) { call(b, "prefs_set", [JSON.stringify(patch)], done) }

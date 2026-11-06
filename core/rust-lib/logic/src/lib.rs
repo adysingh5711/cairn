@@ -12,9 +12,11 @@ pub mod persist;
 pub mod pow;
 pub mod reducer;
 pub mod replica;
+pub mod search;
 pub mod snapshot;
 pub mod store;
 pub mod sync;
+pub mod unread;
 pub mod wire;
 
 use serde_json::{json, Value};

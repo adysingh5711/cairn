@@ -43,15 +43,28 @@ pub trait CairnCoreModule: Send + 'static {
     fn backup_export(&mut self, password: String) -> String;
     /// Merges the accounts of a backup. Returns `{"ok":true,"imported":N,"accounts":[..]}`.
     fn backup_import(&mut self, blob: String, password: String) -> String;
-    /// `{"ok":true,"boards":[{id,name,description,min_pow,threads,created_ms,last_ms}]}`, most active first.
+    /// `{"ok":true,"boards":[{id,name,description,min_pow,threads,created_ms,last_ms,unread}]}`, most active first.
+    /// `unread` is the number of unread posts in the board (see `mark_read`).
     fn boards_list(&mut self) -> String;
     /// Signed by the account's key; the creator is the board's moderator. Returns `{"ok":true,"local_id","state"}`; the board appears when mined.
     fn board_create(&mut self, account: String, name: String, description: String) -> String;
-    /// `{"ok":true,"board":{id,name,description,min_pow,creator,mods,created_ms,last_ms},"threads":[{id,title,author,preview,replies,created_ms,last_ms,retracted,muted,mod_hidden,state,mine}]}`.
+    /// `{"ok":true,"board":{id,name,description,min_pow,creator,mods,created_ms,last_ms},"threads":[{id,title,author,preview,replies,created_ms,last_ms,retracted,muted,mod_hidden,state,mine,unread,new}]}`.
+    /// `board` also has `unread` (posts). A thread's `unread` is its unread replies (not by this device, not hidden, newer
+    /// than its read mark); `new` is true when it was never opened and its first post is unread. Own posts never count.
     fn board_view(&mut self, board: String) -> String;
     /// `{"ok":true,"board":{id,name},"thread":{id,title,post,last_ms,reply_count},"replies":[{post,parent,parent_missing,depth}]}`.
+    /// `first_unread` is the id of the first unread post in reading order (the first post, then the replies), or null.
     /// A post is `{id,author:{kind,label,key?,fingerprint?,name?},hlc,ms,text,edited,retracted,mod_hidden,muted,state,mine}`. `mine` is true for posts this device authored, anonymous ones too.
     fn thread_view(&mut self, thread: String) -> String;
+    /// Read state, kept on this device in `read.json`. `kind` is `thread` or `board`: the thread (or every post of the board)
+    /// counts as read up to its newest post now. Marks only move forward. Returns `{"ok":true}`; `changes` lists `boards`,
+    /// `board:<id>` and `thread:<id>` (every thread of the board) when a mark moved. Errors: `invalid`, `not_found`.
+    fn mark_read(&mut self, kind: String, id: String) -> String;
+    /// Local search over what the reader can see: thread titles and post text (not retracted, mod-hidden or muted).
+    /// Case-insensitive; every word must match and the last one by prefix. Best first, at most 50; `board` may be empty for all.
+    /// `{"ok":true,"results":[{kind:"thread"|"post",board,thread,post,snippet:{text,matches:[[start,end]..]},author,ms}]}`.
+    /// `matches` are UTF-16 offsets into `snippet.text`; `author` is the label readers see (never a key); for a thread, `post` is its first post.
+    fn search(&mut self, query: String, board: String) -> String;
     /// `draft_id` (may be empty) is the outbox key: the same one twice makes one post, and the draft under it is cleared.
     fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String, draft_id: String) -> String;
     /// `parent` is a reply id, or empty to answer the thread. `draft_id` as in `thread_create`.
@@ -239,6 +252,17 @@ impl CairnCoreModule for Cairn {
         guard(|| {
             net::tick(&self.f);
             forum::call(&self.f, |f| f.thread_view(&thread))
+        })
+    }
+    fn mark_read(&mut self, kind: String, id: String) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.mark_read(&kind, &id))
+        })
+    }
+    fn search(&mut self, query: String, board: String) -> String {
+        guard(|| {
+            net::tick(&self.f);
+            forum::call(&self.f, |f| f.search(&query, &board))
         })
     }
     fn thread_create(&mut self, account: String, board: String, title: String, text: String, who: String, draft_id: String) -> String {

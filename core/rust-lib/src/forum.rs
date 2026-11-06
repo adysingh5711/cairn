@@ -11,6 +11,8 @@ use cairn_logic::keys::{self, Account, Policy, MAX_NAME};
 use cairn_logic::outbox::{self, Journal, Outbox, Reject, State};
 use cairn_logic::persist::{self, Log};
 use cairn_logic::reducer::{view, Author, Local, Post};
+use cairn_logic::search::Index;
+use cairn_logic::unread::ReadState;
 use cairn_logic::replica::{PowCheck, Replica};
 use cairn_logic::{err_json, pow};
 use serde_json::{json, Value};
@@ -199,6 +201,11 @@ pub struct Forum {
     /// Ids of events we authored, anonymous ones included (their one-time key is gone). Persisted.
     mine: BTreeSet<Id>,
     prefs: Prefs,
+    /// Per-device read marks (`read.json`).
+    read: ReadState,
+    /// Local search index, and the `rev` it was last synced at.
+    search: Index,
+    search_rev: Option<u64>,
     pub(crate) hlc: Hlc,
     /// Network glue state (`net.rs`).
     pub(crate) net: crate::net::Net,
@@ -349,7 +356,7 @@ impl Forum {
         };
         let mut hlc = Hlc::default();
         replica.iter().for_each(|e| hlc.observe(e.u.hlc));
-        let mut f = Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, prefs: std::fs::read(dir.join("prefs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v| Prefs::default().patched(&v).ok()).unwrap_or_default(), hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![], rev: Rev::default() };
+        let mut f = Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, prefs: std::fs::read(dir.join("prefs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v| Prefs::default().patched(&v).ok()).unwrap_or_default(), read: std::fs::read(dir.join("read.json")).map(|b| ReadState::load(&b)).unwrap_or_default(), search: Index::default(), search_rev: None, hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![], rev: Rev::default() };
         (f.rev.rlen, f.rev.ob, f.rev.dr) = (f.replica.len(), f.ob_sig(), f.draft_sig());
         f.net.set_fresh(f.replica.is_empty());
         Ok(f)
@@ -453,9 +460,16 @@ impl Forum {
             .map(|b| json!({
                 "id": hex(&b.id), "name": b.name, "description": b.description, "min_pow": b.min_pow,
                 "threads": b.threads.len(), "created_ms": hlc::ms(b.hlc), "last_ms": hlc::ms(b.last_hlc),
+                "unread": self.board_unread(b),
             }))
             .collect();
         Ok(json!({ "boards": rows }))
+    }
+
+    /// Unread posts in a board, all its threads together.
+    fn board_unread(&self, b: &cairn_logic::reducer::BoardView) -> usize {
+        let bid = hex(&b.id);
+        b.threads.iter().map(|t| self.read.unread(t, &hex(&t.id), &bid, &self.mine).total()).sum()
     }
 
     pub fn board_view(&mut self, board: &str) -> R {
@@ -466,19 +480,23 @@ impl Forum {
         let threads: Vec<Value> = b
             .active()
             .iter()
-            .map(|t| json!({
-                "id": hex(&t.id), "title": t.title, "author": author_json(&t.post.author),
-                "preview": cut(&t.post.text, PREVIEW), "replies": t.replies.len(),
-                "created_ms": hlc::ms(t.post.hlc), "last_ms": hlc::ms(t.last_hlc),
-                "retracted": t.post.retracted, "muted": t.post.muted, "mod_hidden": t.post.mod_hidden,
-                "state": st.get(&t.id), "mine": self.mine.contains(&t.id),
-            }))
+            .map(|t| {
+                let u = self.read.unread(t, &hex(&t.id), &hex(&b.id), &self.mine);
+                json!({
+                    "id": hex(&t.id), "title": t.title, "author": author_json(&t.post.author),
+                    "preview": cut(&t.post.text, PREVIEW), "replies": t.replies.len(),
+                    "created_ms": hlc::ms(t.post.hlc), "last_ms": hlc::ms(t.last_hlc),
+                    "retracted": t.post.retracted, "muted": t.post.muted, "mod_hidden": t.post.mod_hidden,
+                    "state": st.get(&t.id), "mine": self.mine.contains(&t.id),
+                    "unread": u.replies, "new": u.new,
+                })
+            })
             .collect();
         Ok(json!({
             "board": {
                 "id": hex(&b.id), "name": b.name, "description": b.description, "min_pow": b.min_pow,
                 "creator": fp(&b.creator), "mods": b.mods.iter().map(|k| hex(k)).collect::<Vec<_>>(),
-                "created_ms": hlc::ms(b.hlc), "last_ms": hlc::ms(b.last_hlc),
+                "created_ms": hlc::ms(b.hlc), "last_ms": hlc::ms(b.last_hlc), "unread": self.board_unread(b),
             },
             "threads": threads,
         }))
@@ -503,11 +521,59 @@ impl Forum {
                 "parent_missing": r.parent_missing, "depth": r.depth,
             }))
             .collect();
+        let first = self.read.unread(t, &hex(&t.id), &hex(&b.id), &self.mine).first;
         Ok(json!({
             "board": { "id": hex(&b.id), "name": b.name },
             "thread": { "id": hex(&t.id), "title": t.title, "post": post(&t.post), "last_ms": hlc::ms(t.last_hlc), "reply_count": t.replies.len() },
             "replies": replies,
+            "first_unread": first.map(|p| hex(&p)),
         }))
+    }
+
+    /// Marks a thread read up to its newest post, or a whole board up to its newest. Own posts never count as unread
+    /// anyway. Only a mark that moves is saved and tagged: `boards`, the board, and the thread (every thread of a board).
+    pub fn mark_read(&mut self, kind: &str, id: &str) -> R {
+        let id = id_arg(id, "id")?;
+        let v = view(&self.replica, &self.local);
+        let tags = match kind.trim() {
+            "thread" => {
+                let (b, t) = v.boards.iter().find_map(|b| b.threads.iter().find(|t| t.id == id).map(|t| (b, t))).ok_or(("not_found", "no such thread".to_string()))?;
+                self.read.mark_thread(&hex(&id), t.last_hlc).then(|| vec![format!("board:{}", hex(&b.id)), format!("thread:{}", hex(&id))])
+            }
+            "board" => {
+                let b = v.boards.iter().find(|b| b.id == id).ok_or(("not_found", "no such board".to_string()))?;
+                self.read.mark_board(&hex(&id), b.last_hlc).then(|| std::iter::once(format!("board:{}", hex(&id))).chain(b.threads.iter().map(|t| format!("thread:{}", hex(&t.id)))).collect())
+            }
+            _ => return invalid("kind is thread or board"),
+        };
+        if let Some(tags) = tags {
+            persist::write_atomic(&self.dir.join("read.json"), &self.read.to_bytes()).map_err(internal)?;
+            self.rev.bump("boards");
+            tags.into_iter().for_each(|t| self.rev.bump(t));
+        }
+        Ok(json!({}))
+    }
+
+    /// Local search (`board` may be empty for all). The index follows the views: it is brought up to date here
+    /// when anything changed since the last search, so an edit, retract, hide or mute shows at once.
+    pub fn search(&mut self, query: &str, board: &str) -> R {
+        let board = if board.trim().is_empty() { None } else { Some(id_arg(board, "board")?) };
+        self.sync();
+        if self.search_rev != Some(self.rev.n) {
+            let v = view(&self.replica, &self.local);
+            self.search.sync(&v, &|a| author_json(a)["label"].as_str().unwrap_or_default().to_string());
+            self.search_rev = Some(self.rev.n);
+        }
+        let results: Vec<Value> = self
+            .search
+            .search(query, board.as_ref())
+            .into_iter()
+            .map(|h| json!({
+                "kind": if h.root { "thread" } else { "post" }, "board": hex(&h.board), "thread": hex(&h.thread), "post": hex(&h.id),
+                "snippet": { "text": h.snippet, "matches": h.matches }, "author": h.author, "ms": hlc::ms(h.hlc),
+            }))
+            .collect();
+        Ok(json!({ "results": results }))
     }
 
     // ---- posting ----
@@ -1189,6 +1255,104 @@ pub(crate) mod tests {
         let t = j(c.thread_view(thread));
         assert_eq!(t["replies"][0]["post"]["muted"], true);
         assert_eq!(t["replies"][0]["post"]["text"], "");
+    }
+
+    /// Pretend a post came from someone else: this device no longer lists it as its own.
+    fn as_other(c: &crate::Cairn, id: &str) {
+        lock(&c.f).as_mut().unwrap().mine.remove(&unhex(id).unwrap());
+    }
+
+    fn first_thread(c: &mut crate::Cairn, board: &str) -> Value {
+        j(c.board_view(board.into()))["threads"][0].clone()
+    }
+
+    #[test]
+    fn unread_counts_others_posts_only_and_marks_are_per_device() {
+        let d = Dir::new("unread");
+        let (board, thread, reply);
+        {
+            let mut c = open(&d);
+            let (acct, b, t) = setup(&mut c);
+            (board, thread) = (b, t);
+            let unread = |c: &mut crate::Cairn| (first_thread(c, &board)["unread"].clone(), first_thread(c, &board)["new"].clone(), j(c.boards_list())["boards"][0]["unread"].clone(), j(c.thread_view(thread.clone()))["first_unread"].clone());
+            assert_eq!(unread(&mut c), (json!(0), json!(false), json!(0), Value::Null), "own posts never count");
+            as_other(&c, &thread); // the first post is someone else's, never opened
+            assert_eq!(unread(&mut c), (json!(0), json!(true), json!(1), json!(thread)));
+            assert_eq!(j(c.board_view(board.clone()))["board"]["unread"], 1);
+            let (r0, _) = changes(&mut c, "");
+            j(c.mark_read("thread".into(), thread.clone()));
+            let (_, dirty) = changes(&mut c, &r0);
+            for t in ["boards", &format!("board:{board}"), &format!("thread:{thread}")] {
+                assert!(dirty.iter().any(|d| d == t), "{t} in {dirty:?}");
+            }
+            assert_eq!(unread(&mut c), (json!(0), json!(false), json!(0), Value::Null));
+            let (r1, _) = changes(&mut c, "");
+            j(c.mark_read("thread".into(), thread.clone())); // nothing moved: nothing dirty
+            assert_eq!(changes(&mut c, &r1).1, Vec::<String>::new());
+            // a reply by this device does not count; by someone else it does
+            j(c.reply_create(acct, board.clone(), thread.clone(), String::new(), "re".into(), who("uid", "", false), String::new()));
+            settle(&mut c);
+            assert_eq!(unread(&mut c), (json!(0), json!(false), json!(0), Value::Null));
+            reply = j(c.thread_view(thread.clone()))["replies"][0]["post"]["id"].as_str().unwrap().to_string();
+            as_other(&c, &reply);
+            assert_eq!(unread(&mut c), (json!(1), json!(false), json!(1), json!(reply)));
+            // marking the board reads everything in it, and tags every thread
+            let (r2, _) = changes(&mut c, "");
+            j(c.mark_read("board".into(), board.clone()));
+            assert!(changes(&mut c, &r2).1.contains(&format!("thread:{thread}")));
+            assert_eq!(unread(&mut c), (json!(0), json!(false), json!(0), Value::Null));
+            assert_eq!(code(c.mark_read("shelf".into(), board.clone())), "invalid");
+            assert_eq!(code(c.mark_read("thread".into(), "ab".repeat(32))), "not_found");
+            assert_eq!(code(c.mark_read("board".into(), "nope".into())), "invalid");
+        }
+        // The marks survive a restart (and read.json is its own file, 0600 like the others).
+        let mut c = open(&d);
+        as_other(&c, &reply);
+        assert_eq!(j(c.thread_view(thread.clone()))["first_unread"], Value::Null);
+        assert_eq!(j(c.boards_list())["boards"][0]["unread"], 0);
+        assert!(d.0.join("read.json").exists());
+    }
+
+    #[test]
+    fn search_follows_edits_retracts_and_mutes_and_hides_anonymous_keys() {
+        let d = Dir::new("search");
+        let mut c = open(&d);
+        let (acct, board, thread) = setup(&mut c);
+        let found = |c: &mut crate::Cairn, q: &str, b: &str| j(c.search(q.into(), b.into()))["results"].as_array().unwrap().clone();
+        let r = found(&mut c, "hel", "");
+        assert_eq!(r.len(), 1); // the thread, by its title
+        assert!(r.iter().any(|h| h["kind"] == "thread" && h["post"] == json!(thread) && h["thread"] == json!(thread) && h["board"] == json!(board)));
+        assert_eq!(found(&mut c, "first post", &board).len(), 1);
+        assert!(found(&mut c, "first", &"cd".repeat(32)).is_empty());
+        assert_eq!(code(c.search("x".into(), "nope".into())), "invalid");
+        for (w, text) in [(who("alias", "Moss", true), "cairn stones"), (who("anonymous", "", false), "secret cairn")] {
+            j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), text.into(), w, String::new()));
+        }
+        settle(&mut c);
+        let r = found(&mut c, "cairn", "");
+        assert_eq!(r.len(), 2);
+        let anon = r.iter().find(|h| h["snippet"]["text"] == "secret cairn").unwrap();
+        assert_eq!((anon["author"].as_str(), anon["kind"].as_str(), anon["snippet"]["matches"].clone()), (Some("Anonymous"), Some("post"), json!([[7, 12]])));
+        let t = j(c.thread_view(thread.clone()));
+        let reply = |text: &str| t["replies"].as_array().unwrap().iter().find(|r| r["post"]["text"] == text).unwrap()["post"].clone();
+        // an edit replaces, a retract removes
+        let moss = reply("cairn stones");
+        j(c.edit(acct.clone(), board.clone(), moss["id"].as_str().unwrap().into(), "pebbles".into()));
+        settle(&mut c);
+        assert_eq!(found(&mut c, "cairn", "").len(), 1);
+        assert_eq!(found(&mut c, "peb", "")[0]["author"], moss["author"]["label"]);
+        j(c.retract(acct.clone(), board.clone(), moss["id"].as_str().unwrap().into()));
+        settle(&mut c);
+        assert!(found(&mut c, "pebbles", "").is_empty());
+        // a mute removes the author's entries (title and text), an unmute brings them back
+        let root_key = t["thread"]["post"]["author"]["key"].as_str().unwrap().to_string();
+        j(c.mute(root_key.clone()));
+        assert!(found(&mut c, "hello", "").is_empty() && found(&mut c, "first", "").is_empty());
+        j(c.unmute(root_key.clone()));
+        assert_eq!(found(&mut c, "hello", "").len(), 1);
+        // no key is in any result
+        let all = j(c.search("hello".into(), String::new())).to_string();
+        assert!(!all.contains(&root_key), "{all}");
     }
 
     #[test]
