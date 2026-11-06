@@ -11,6 +11,8 @@ Column {
     property string label: ""
     property string error: ""
     property int maximumLength: 6000
+    property string countText: area.length + "/" + maximumLength   // callers count bytes instead
+    property bool countOver: false
     property real minHeight: 96
     property real maxHeight: 320
     signal submitted()
@@ -66,8 +68,8 @@ Column {
         }
         Text {
             id: count
-            text: area.length + "/" + fa.maximumLength
-            color: Tokens.t.ph
+            text: fa.countText
+            color: fa.countOver ? Tokens.t.danger.fg : Tokens.t.ph
             font.pixelSize: Tokens.sizes.small
             font.features: { "tnum": 1 }
         }

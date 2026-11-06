@@ -12,6 +12,8 @@ Column {
     property alias field: input
     property string label: ""
     property string error: ""             // plain sentence under the field; the text stays
+    property string countText: input.length + "/" + input.maximumLength   // callers count bytes instead
+    property bool countOver: false
     property bool counter: false          // "n/max" at the right while there is a limit
     signal accepted()
 
@@ -59,8 +61,8 @@ Column {
         Text {
             id: count
             visible: ff.counter
-            text: input.length + "/" + input.maximumLength
-            color: Tokens.t.ph
+            text: ff.countText
+            color: ff.countOver ? Tokens.t.danger.fg : Tokens.t.ph
             font.pixelSize: Tokens.sizes.small
             font.features: { "tnum": 1 }
         }

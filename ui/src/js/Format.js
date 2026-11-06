@@ -47,6 +47,28 @@ function canReveal(p) { return !!p && !p.retracted }
 function pendingInfo(st) { return st === "sent" ? null : outboxState(st) }
 function inFlight(st) { return st === "mining" || st === "queued" || st === "sending" }
 
+// Bytes of a string as UTF-8: the core caps text, title and alias in bytes, not characters.
+function utf8len(s) {
+    s = s || ""
+    var n = 0
+    for (var i = 0; i < s.length; i++) {
+        var c = s.charCodeAt(i)
+        if (c < 0x80) n += 1
+        else if (c < 0x800) n += 2
+        else if (c >= 0xD800 && c < 0xDC00 && i + 1 < s.length && (s.charCodeAt(i + 1) & 0xFC00) === 0xDC00) { n += 4; i++ }
+        else n += 3
+    }
+    return n
+}
+// One line for the account rotation policy (core policy names: never, per_board, per_thread, time:<days>).
+function policyHint(p) {
+    if (p === "per_board") return "New key for this board"
+    if (p === "per_thread") return "New key for every thread"
+    if (p === "never") return "Same key on every board"
+    var d = /^time:(\d+)$/.exec(p || "")
+    return d ? "New key every " + plural(+d[1], "day") : ""
+}
+
 // What to say for the "Post as" choice of the composer. who = {mode, name, show_uid}.
 function whoLabel(who) {
     if (who.mode === "anonymous") return "Anonymous"
