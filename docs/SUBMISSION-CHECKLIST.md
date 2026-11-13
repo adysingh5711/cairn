@@ -45,6 +45,8 @@ State on 2026-11-07. "Done" means that the repo holds evidence. "Not done" names
 
 ## Suggested video scenes
 
+The full script, with exact words and clicks and a map from each LP-0026 line to a scene, is in `docs/video-script.md`. Use it to record.
+
 1. Install from the catalog and open Cairn (needs the public catalog).
 2. First run and account backup.
 3. Create a board. Post a thread and a reply in each of the three modes.
