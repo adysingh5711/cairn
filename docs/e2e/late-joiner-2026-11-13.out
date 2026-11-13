@@ -1,33 +1,11 @@
 build: cairn_core and delivery_module
 warning: Git tree '/Users/aditya/Dev/Hackathons/forum-app-logos' has uncommitted changes
-warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15002 milliseconds; retrying in 91 ms (attempt 1/5)
-warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15001 milliseconds; retrying in 146 ms (attempt 2/5)
-warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15000 milliseconds; retrying in 343 ms (attempt 3/5)
-warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15001 milliseconds; retrying in 461 ms (attempt 4/5)
-warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15001 milliseconds
-these 8 derivations will be built:
-  /nix/store/25ia0xd9jpwdqdx1sdh4xljcj7fxz463-cargo-vendor-dir.drv
-  /nix/store/jd4r4nnh4xndd44pvxssbxrll2zq2b35-logos-cairn_core-derived-lidl.drv
-  /nix/store/98k5cpr68nxi56xxz553c7gfbyafvp6m-logos-cairn_core-rust-scaffold.drv
-  /nix/store/zxcywj41fxwssac3hawhwz9kkfhja9zi-logos-cairn_core-rust-src.drv
-  /nix/store/5py13vv7npz6qcj26bsa66l0cxip73rh-cairn_core-0.0.1.drv
-  /nix/store/8s6ibqf0mgcxzhg6yvhxv47b3yp4lfyb-logos-cairn_core-module-lib-0.0.1.drv
-  /nix/store/san6fj94nnkza6ik906fzb2d0lml380b-logos-cairn_core-module-lib-lgx-0.0.1.drv
-  /nix/store/7pfv71riq4f4kcr4k76wsgf0lf4vpa77-logos-cairn_core-module-lib-install.drv
-building '/nix/store/jd4r4nnh4xndd44pvxssbxrll2zq2b35-logos-cairn_core-derived-lidl.drv'...
-building '/nix/store/25ia0xd9jpwdqdx1sdh4xljcj7fxz463-cargo-vendor-dir.drv'...
-building '/nix/store/98k5cpr68nxi56xxz553c7gfbyafvp6m-logos-cairn_core-rust-scaffold.drv'...
-building '/nix/store/zxcywj41fxwssac3hawhwz9kkfhja9zi-logos-cairn_core-rust-src.drv'...
-building '/nix/store/5py13vv7npz6qcj26bsa66l0cxip73rh-cairn_core-0.0.1.drv'...
-building '/nix/store/8s6ibqf0mgcxzhg6yvhxv47b3yp4lfyb-logos-cairn_core-module-lib-0.0.1.drv'...
-building '/nix/store/san6fj94nnkza6ik906fzb2d0lml380b-logos-cairn_core-module-lib-lgx-0.0.1.drv'...
-building '/nix/store/7pfv71riq4f4kcr4k76wsgf0lf4vpa77-logos-cairn_core-module-lib-install.drv'...
 node a Ready in 7 s
-A send 1: {"ok":true,"request_id":"3d2318ad7b84bc89cac5"}
-A send 2: {"ok":true,"request_id":"f2913f784c1f055b6285"}
-A send 3: {"ok":true,"request_id":"353deb1e2f2dda67816b"}
-A sends:    5 "state":"queued"    8 "state":"sent" 
-node b Ready in 7 s
-B store_query since 1794593896000 (0 s): {"fetched":3,"ok":true,"pages":1,"peer":"/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby","queued":3,"tried":[],"truncated":false}
-B received 3 of 3 after 1 s: late-1794593730-24998-1 store,late-1794593730-24998-2 store,late-1794593730-24998-3 store,
+A send 1: {"ok":true,"request_id":"b3cbbf6efe9182dc52d3"}
+A send 2: {"ok":true,"request_id":"e0acc143006456f0757b"}
+A send 3: {"ok":true,"request_id":"59dab98071fc4c518d33"}
+A sends:    6 "state":"queued"    9 "state":"sent" 
+node b Ready in 6 s
+B store_query since 1794594534000 (0 s): {"fetched":3,"ok":true,"pages":1,"peer":"/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby","queued":3,"tried":[],"truncated":false}
+B received 3 of 3 after 2 s: late-1794594475-1737-1 store,late-1794594475-1737-2 store,late-1794594475-1737-3 store,
 PASS

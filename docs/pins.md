@@ -34,4 +34,6 @@ The resolver reads these forms: `=0.3.3` (exact), `0.3.3` (also exact), `~0.3.0`
 5. If you changed Delivery, run `scripts/two-node.sh`. Then run `scripts/late-joiner.sh`. If you changed Storage, run `scripts/storage-two-node.sh`.
 6. Update this page.
 
+To run steps 2 to 5 in one go, run `scripts/repin-check.sh`. It stops at the first failure. Set `SKIP_E2E=1` to skip the two network scripts.
+
 The testnet 0.4 re-pin (decision D5) is one change of the Delivery rows and a check run.
