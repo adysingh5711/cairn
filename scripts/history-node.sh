@@ -7,9 +7,7 @@ set -uo pipefail
 NIX="${NIX:-nix}"; command -v "$NIX" >/dev/null 2>&1 || NIX=/nix/var/nix/profiles/default/bin/nix
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="${CAIRN_HISTORY_DIR:-$HOME/.cairn-history-node}"
-LS="${LOGOSCORE:-$(command -v logoscore || true)}"
-[ -n "$LS" ] || LS="$(ls /nix/store/*-logos-logoscore-cli/bin/logoscore 2>/dev/null | head -1 || true)"
-[ -x "$LS" ] || { echo "no logoscore binary. Set LOGOSCORE=/path/to/logoscore" >&2; exit 2; }
+. "$(dirname "$0")/lib-host.sh"
 command -v jq >/dev/null || { echo "jq missing" >&2; exit 2; }
 
 mkdir -p "$W/mods" "$W/home"

@@ -9,9 +9,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="${CAIRN_TWO_NODE_DIR:-/tmp/cairn-two-node}"
 TOPIC=/cairn/1/b0/proto
 TEXT="two-node-$(date +%s)-$RANDOM"
-LS="${LOGOSCORE:-$(command -v logoscore || true)}"
-[ -n "$LS" ] || LS="$(ls /nix/store/*-logos-logoscore-cli/bin/logoscore 2>/dev/null | head -1 || true)"
-[ -x "$LS" ] || { echo "FAIL: no logoscore binary. Set LOGOSCORE=/path/to/logoscore" >&2; exit 2; }
+. "$(dirname "$0")/lib-host.sh"
 command -v jq >/dev/null || { echo "FAIL: jq missing" >&2; exit 2; }
 
 [ -d "$W" ] && chmod -R u+w "$W" && rm -rf "$W"

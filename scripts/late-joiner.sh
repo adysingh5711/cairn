@@ -11,9 +11,7 @@ W="${CAIRN_LATE_DIR:-/tmp/cairn-late-joiner}"
 TAG="late-$(date +%s)-$RANDOM"; N=3
 # A topic of its own: nobody subscribes to it, so Delivery's backfill and live path cannot deliver it. Only the Store can.
 TOPIC="/cairn/1/$TAG/proto"
-LS="${LOGOSCORE:-$(command -v logoscore || true)}"
-[ -n "$LS" ] || LS="$(ls /nix/store/*-logos-logoscore-cli/bin/logoscore 2>/dev/null | head -1 || true)"
-[ -x "$LS" ] || { echo "FAIL: no logoscore binary. Set LOGOSCORE=/path/to/logoscore" >&2; exit 2; }
+. "$(dirname "$0")/lib-host.sh"
 command -v jq >/dev/null || { echo "FAIL: jq missing" >&2; exit 2; }
 
 [ -d "$W" ] && chmod -R u+w "$W" && rm -rf "$W"

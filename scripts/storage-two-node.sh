@@ -15,9 +15,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="${CAIRN_STORAGE_DIR:-/tmp/cairn-storage-two-node}"
 TEXT="storage-two-node-$(date +%s)-$RANDOM"
 WANT="$(printf %s "$TEXT" | shasum -a 256 | cut -d' ' -f1)"
-LS="${LOGOSCORE:-$(command -v logoscore || true)}"
-[ -n "$LS" ] || LS="$(ls /nix/store/*-logos-logoscore-cli/bin/logoscore 2>/dev/null | head -1 || true)"
-[ -x "$LS" ] || { echo "FAIL: no logoscore binary. Set LOGOSCORE=/path/to/logoscore" >&2; exit 2; }
+. "$(dirname "$0")/lib-host.sh"
 command -v jq >/dev/null || { echo "FAIL: jq missing" >&2; exit 2; }
 
 [ -d "$W" ] && chmod -R u+w "$W" && rm -rf "$W"

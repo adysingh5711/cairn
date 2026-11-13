@@ -12,9 +12,7 @@ OFFLINE_MIN="${OFFLINE_MIN:-10}"
 NIX="${NIX:-nix}"; command -v "$NIX" >/dev/null 2>&1 || NIX=/nix/var/nix/profiles/default/bin/nix
 W="${CAIRN_RU_DIR:-/tmp/cairn-returning-user}"
 TAG="ru-$(date +%s)"
-LS="${LOGOSCORE:-$(command -v logoscore || true)}"
-[ -n "$LS" ] || LS="$(ls /nix/store/*-logos-logoscore-cli/bin/logoscore 2>/dev/null | head -1 || true)"
-[ -x "$LS" ] || { echo "FAIL: no logoscore binary. Set LOGOSCORE=/path/to/logoscore" >&2; exit 2; }
+. "$(dirname "$0")/lib-host.sh"
 command -v jq >/dev/null || { echo "FAIL: jq missing" >&2; exit 2; }
 
 # Tee the whole run into docs/e2e once the guards above have passed.
