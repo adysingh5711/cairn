@@ -2,6 +2,7 @@
 //! No IO and no Logos types, so a plain `cargo test` covers it. Adapted from Pukaar
 //! (`pukaar_core/rust-lib/src/lib.rs` Link, `advance`, and `sync::lost_node`).
 
+pub use zeroize::Zeroizing;
 pub mod backup;
 pub mod budget;
 pub mod event;

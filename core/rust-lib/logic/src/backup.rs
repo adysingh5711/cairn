@@ -34,28 +34,22 @@ fn random<const N: usize>() -> [u8; N] {
     b
 }
 
-/// Seal every account (and its rotation state) under `password`.
-pub fn export(accounts: &[Account], password: &str) -> Result<String, String> {
-    if password.chars().count() < MIN_PASSWORD {
-        return Err(format!("password must be at least {MIN_PASSWORD} characters"));
-    }
-    if accounts.is_empty() || accounts.len() > MAX_ACCOUNTS || !accounts.iter().all(Account::name_ok) {
-        return Err("nothing to back up, or too many accounts, or a name is too long".into());
-    }
+/// Seal accounts as `version` + base64url(salt, nonce, ciphertext). No count or name checks here.
+fn seal(accounts: &[Account], password: &str, version: &str) -> Result<String, String> {
     let plain = Zeroizing::new(postcard::to_allocvec(accounts).map_err(|e| e.to_string())?);
     let (salt, nonce) = (random::<SALT>(), random::<NONCE>());
     let sealed = cipher(password, &salt)?
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: &plain, aad: VERSION.as_bytes() })
+        .encrypt(XNonce::from_slice(&nonce), Payload { msg: &plain, aad: version.as_bytes() })
         .map_err(|_| "could not seal the backup".to_string())?;
     let raw = [&salt[..], &nonce, &sealed].concat();
-    Ok(format!("{VERSION}{}", URL_SAFE_NO_PAD.encode(raw)))
+    Ok(format!("{version}{}", URL_SAFE_NO_PAD.encode(raw)))
 }
 
-/// Open a backup line. Strict: wrong prefix, bad base64, wrong password, trailing bytes, an
-/// over-cap count or name all fail.
-pub fn import(blob: &str, password: &str) -> Result<Vec<Account>, String> {
+/// Open what `seal` made. Strict: wrong prefix, bad base64, wrong password, trailing bytes, an
+/// over-cap count or name all fail. An empty list passes only when `allow_empty`.
+fn open_sealed(blob: &str, password: &str, version: &str, allow_empty: bool) -> Result<Vec<Account>, String> {
     let blob = blob.trim();
-    let body = blob.strip_prefix(VERSION).ok_or_else(|| {
+    let body = blob.strip_prefix(version).ok_or_else(|| {
         if blob.starts_with(PREFIX) { "unsupported backup version" } else { NOT_BACKUP }.to_string()
     })?;
     let raw = URL_SAFE_NO_PAD.decode(body).map_err(|_| NOT_BACKUP)?;
@@ -66,15 +60,57 @@ pub fn import(blob: &str, password: &str) -> Result<Vec<Account>, String> {
     let (nonce, sealed) = rest.split_at(NONCE);
     let plain = Zeroizing::new(
         cipher(password, salt)?
-            .decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad: VERSION.as_bytes() })
+            .decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad: version.as_bytes() })
             .map_err(|_| "wrong password or damaged backup".to_string())?,
     );
     let (accounts, rest): (Vec<Account>, _) =
         postcard::take_from_bytes(&plain).map_err(|_| "damaged backup".to_string())?;
-    if !rest.is_empty() || accounts.is_empty() || accounts.len() > MAX_ACCOUNTS || !accounts.iter().all(Account::name_ok) {
+    if !rest.is_empty() || (accounts.is_empty() && !allow_empty) || accounts.len() > MAX_ACCOUNTS || !accounts.iter().all(Account::name_ok) {
         return Err("damaged backup".into());
     }
     Ok(accounts)
+}
+
+/// Seal every account (and its rotation state) under `password`.
+pub fn export(accounts: &[Account], password: &str) -> Result<String, String> {
+    if password.chars().count() < MIN_PASSWORD {
+        return Err(format!("password must be at least {MIN_PASSWORD} characters"));
+    }
+    if accounts.is_empty() || accounts.len() > MAX_ACCOUNTS || !accounts.iter().all(Account::name_ok) {
+        return Err("nothing to back up, or too many accounts, or a name is too long".into());
+    }
+    seal(accounts, password, VERSION)
+}
+
+/// Open a backup line.
+pub fn import(blob: &str, password: &str) -> Result<Vec<Account>, String> {
+    open_sealed(blob, password, VERSION, false)
+}
+
+/// The seed store on disk when a passphrase lock is set (`accounts.json` holds this one line instead
+/// of plain JSON). Same sealing as the backup, a different prefix so a backup line cannot pass for it.
+const STORE: &str = "cairn-lock-1:";
+
+/// True when `bytes` is a sealed store, not the plain JSON list.
+#[must_use]
+pub fn is_sealed_store(bytes: &[u8]) -> bool {
+    bytes.trim_ascii_start().starts_with(b"cairn-lock-")
+}
+
+/// Seal the seed store. An empty list is fine here (a lock set before the first account).
+pub fn seal_store(accounts: &[Account], passphrase: &str) -> Result<String, String> {
+    if passphrase.chars().count() < MIN_PASSWORD {
+        return Err(format!("passphrase must be at least {MIN_PASSWORD} characters"));
+    }
+    if accounts.len() > MAX_ACCOUNTS {
+        return Err("too many accounts".into());
+    }
+    seal(accounts, passphrase, STORE)
+}
+
+/// Open a sealed store. Any failure leaves the file alone: this only reads.
+pub fn open_store(blob: &str, passphrase: &str) -> Result<Vec<Account>, String> {
+    open_sealed(blob, passphrase, STORE, true)
 }
 
 #[cfg(test)]
@@ -168,5 +204,21 @@ mod tests {
         let many: Vec<_> = (0..65).map(|i| Account::from_seed([i; 32], "a", Policy::Never, 0, 0)).collect();
         assert!(import(&seal(postcard::to_allocvec(&many).unwrap()), PW).is_err());
         assert!(import(&seal(vec![0xff; 40]), PW).is_err()); // garbage plaintext
+    }
+
+    #[test]
+    fn store_roundtrips_wrong_passphrase_fails_and_a_backup_line_is_not_a_store() {
+        let a = accts();
+        let line = seal_store(&a, PW).unwrap();
+        assert!(line.starts_with("cairn-lock-1:") && is_sealed_store(line.as_bytes()));
+        assert!(!is_sealed_store(b"[{\"seed\":1}]"));
+        assert_eq!(open_store(&line, PW).unwrap(), a);
+        assert_eq!(open_store(&line, "wrong password").unwrap_err(), "wrong password or damaged backup");
+        // an empty store is allowed, a short passphrase is not
+        assert!(open_store(&seal_store(&[], PW).unwrap(), PW).unwrap().is_empty());
+        assert!(seal_store(&a, "short").is_err());
+        // a backup line does not open as a store, and a store line does not import as a backup
+        assert!(open_store(&export(&a, PW).unwrap(), PW).is_err());
+        assert!(import(&line, PW).is_err());
     }
 }

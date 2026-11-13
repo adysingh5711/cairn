@@ -14,7 +14,7 @@ use cairn_logic::reducer::{view, Author, Local, Post};
 use cairn_logic::search::Index;
 use cairn_logic::unread::ReadState;
 use cairn_logic::replica::{PowCheck, Replica};
-use cairn_logic::{err_json, pow};
+use cairn_logic::{err_json, pow, Zeroizing};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -31,6 +31,10 @@ type R = Result<Value, E>;
 
 fn invalid<T>(m: impl Into<String>) -> Result<T, E> {
     Err(("invalid", m.into()))
+}
+
+fn locked() -> E {
+    ("locked", "the app is locked, enter your passphrase first".into())
 }
 
 fn internal(m: impl std::fmt::Display) -> E {
@@ -198,6 +202,10 @@ pub struct Forum {
     pub(crate) ob: Outbox,
     jr: Journal,
     accts: Vec<Account>,
+    /// A passphrase lock seals `accounts.json`. `locked`: the file is sealed and not opened, so `accts` is empty.
+    /// `pass`: the lock is on and open, kept to reseal on each save (this is the secret in memory while unlocked).
+    locked: bool,
+    pass: Option<Zeroizing<String>>,
     /// Ids of events we authored, anonymous ones included (their one-time key is gone). Persisted.
     mine: BTreeSet<Id>,
     prefs: Prefs,
@@ -347,9 +355,10 @@ impl Forum {
         let log = persist::open(dir, now_ms(), &mut replica)?;
         let (ob, jr) = outbox::open(dir)?;
         // A file that exists but does not parse is an error: starting empty would overwrite the seeds.
-        let accts = match std::fs::read(dir.join("accounts.json")) {
-            Ok(b) => serde_json::from_slice(&b).map_err(std::io::Error::other)?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        let (accts, locked) = match std::fs::read(dir.join("accounts.json")) {
+            Ok(b) if backup::is_sealed_store(&b) => (vec![], true),
+            Ok(b) => (serde_json::from_slice(&b).map_err(std::io::Error::other)?, false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (vec![], false),
             Err(e) => return Err(e),
         };
         let mine = match std::fs::read(dir.join("mine.json")) {
@@ -359,7 +368,7 @@ impl Forum {
         };
         let mut hlc = Hlc::default();
         replica.iter().for_each(|e| hlc.observe(e.u.hlc));
-        let mut f = Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, mine, prefs: std::fs::read(dir.join("prefs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v| Prefs::default().patched(&v).ok()).unwrap_or_default(), read: std::fs::read(dir.join("read.json")).map(|b| ReadState::load(&b)).unwrap_or_default(), search: Index::default(), search_rev: None, hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![], rev: Rev::default() };
+        let mut f = Forum { dir: dir.into(), pow, replica, log, local: persist::load_local(dir), ob, jr, accts, locked, pass: None, mine, prefs: std::fs::read(dir.join("prefs.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).and_then(|v| Prefs::default().patched(&v).ok()).unwrap_or_default(), read: std::fs::read(dir.join("read.json")).map(|b| ReadState::load(&b)).unwrap_or_default(), search: Index::default(), search_rev: None, hlc, net: crate::net::Net::new(dir, now_ms()), jobs: vec![], rev: Rev::default() };
         (f.rev.rlen, f.rev.ob, f.rev.dr) = (f.replica.len(), f.ob_sig(), f.draft_sig());
         f.net.set_fresh(f.replica.is_empty());
         Ok(f)
@@ -367,6 +376,9 @@ impl Forum {
 
     /// Entries left `Mining` by a restart get their job again. One that cannot be rebuilt goes back to a draft.
     fn resume(&mut self) {
+        if self.locked {
+            return; // no keys yet: `unlock` calls this again
+        }
         let now = now_ms();
         for e in self.ob.to_mine().cloned().collect::<Vec<_>>() {
             let job = serde_json::from_str::<Value>(&e.meta)
@@ -386,23 +398,34 @@ impl Forum {
         self.jr.commit(&mut self.ob).map_err(internal)
     }
 
+    /// Plain JSON, or one sealed line when a passphrase lock is on. Never writes while locked (`accts` is empty then).
     fn save_accounts(&self) -> Result<(), E> {
-        // ponytail: plaintext, mode 0600, until the app lock (unlock/lock_set) seals this file (architecture 6.3).
-        let b = serde_json::to_vec(&self.accts).map_err(internal)?;
+        self.need_open()?;
+        let b = match &self.pass {
+            Some(p) => backup::seal_store(&self.accts, p).or_else(invalid)?.into_bytes(),
+            None => serde_json::to_vec(&self.accts).map_err(internal)?,
+        };
         persist::write_atomic(&self.dir.join("accounts.json"), &b).map_err(internal)
     }
 
+    fn need_open(&self) -> Result<(), E> {
+        if self.locked { Err(locked()) } else { Ok(()) }
+    }
+
     fn account(&self, id: &str) -> Result<&Account, E> {
+        self.need_open()?;
         self.accts.iter().find(|a| acct_id(a) == id.trim()).map_or(Err(("not_found", "no such account".into())), Ok)
     }
 
     // ---- accounts ----
 
     pub fn accounts_list(&mut self) -> R {
+        self.need_open()?;
         Ok(json!({ "accounts": self.accts.iter().map(acct_json).collect::<Vec<_>>() }))
     }
 
     pub fn account_create(&mut self, name: &str, policy: &str) -> R {
+        self.need_open()?;
         let name = name.trim();
         if name.is_empty() || name.len() > MAX_NAME {
             return invalid(format!("a name is 1 to {MAX_NAME} bytes"));
@@ -419,6 +442,7 @@ impl Forum {
     }
 
     pub fn account_rotate(&mut self, id: &str) -> R {
+        self.need_open()?;
         let i = self.accts.iter().position(|a| acct_id(a) == id.trim()).ok_or(("not_found", "no such account".to_string()))?;
         self.accts[i].rotate();
         self.save_accounts()?;
@@ -427,11 +451,13 @@ impl Forum {
     }
 
     pub fn backup_export(&mut self, password: &str) -> R {
+        self.need_open()?;
         Ok(json!({ "blob": backup::export(&self.accts, password).or_else(invalid)? }))
     }
 
     /// Merge: an account already here (same id) keeps the higher epoch. Nothing is removed.
     pub fn backup_import(&mut self, blob: &str, password: &str) -> R {
+        self.need_open()?;
         let list = backup::import(blob, password).or_else(invalid)?;
         let n = list.len();
         for a in list {
@@ -447,6 +473,73 @@ impl Forum {
         self.save_accounts()?;
         self.rev.bump("accounts");
         Ok(json!({ "imported": n, "accounts": self.accts.iter().map(acct_json).collect::<Vec<_>>() }))
+    }
+
+    // ---- passphrase lock (optional, off by default) ----
+
+    fn lock_state(&self) -> Value {
+        json!({ "locked": self.locked, "has_lock": self.locked || self.pass.is_some() })
+    }
+
+    /// Open the sealed file with `pass`. Only reads, so a wrong passphrase leaves the file as it was.
+    fn read_store(&self, pass: &str) -> Result<Vec<Account>, E> {
+        let raw = std::fs::read_to_string(self.dir.join("accounts.json")).map_err(internal)?;
+        backup::open_store(&raw, pass).map_err(|_| ("wrong_passphrase", "wrong passphrase".into()))
+    }
+
+    /// Seal `accounts.json` under `pass`. The app stays open until `lock_now` or a restart.
+    pub fn lock_set(&mut self, pass: &str) -> R {
+        self.need_open()?;
+        if self.pass.is_some() {
+            return invalid("a passphrase is already set, clear it first");
+        }
+        let b = backup::seal_store(&self.accts, pass).or_else(invalid)?;
+        persist::write_atomic(&self.dir.join("accounts.json"), b.as_bytes()).map_err(internal)?;
+        self.pass = Some(Zeroizing::new(pass.to_string()));
+        self.rev.bump("accounts");
+        Ok(self.lock_state())
+    }
+
+    /// Back to the plain file. Works when locked too (it opens the app).
+    pub fn lock_clear(&mut self, pass: &str) -> R {
+        if !self.locked && self.pass.is_none() {
+            return invalid("no passphrase is set");
+        }
+        let accts = self.read_store(pass)?;
+        let b = serde_json::to_vec(&accts).map_err(internal)?;
+        persist::write_atomic(&self.dir.join("accounts.json"), &b).map_err(internal)?;
+        self.accts = accts;
+        self.pass = None;
+        let was_locked = std::mem::replace(&mut self.locked, false);
+        self.rev.bump("accounts");
+        if was_locked {
+            self.resume();
+        }
+        Ok(self.lock_state())
+    }
+
+    pub fn unlock(&mut self, pass: &str) -> R {
+        if self.locked {
+            self.accts = self.read_store(pass)?;
+            self.pass = Some(Zeroizing::new(pass.to_string()));
+            self.locked = false;
+            self.rev.bump("accounts");
+            self.resume(); // posts that were mining when the app stopped
+        }
+        Ok(self.lock_state())
+    }
+
+    /// Drop the seeds and the passphrase from memory (their buffers zero on drop). A post already being
+    /// mined keeps its one signing key until it is done.
+    pub fn lock_now(&mut self) -> R {
+        if self.pass.is_none() {
+            return if self.locked { Ok(self.lock_state()) } else { invalid("no passphrase is set") };
+        }
+        self.accts = Vec::new();
+        self.pass = None;
+        self.locked = true;
+        self.rev.bump("accounts");
+        Ok(self.lock_state())
     }
 
     // ---- reading ----
@@ -954,7 +1047,7 @@ impl Forum {
             }
             _ => ALL.to_vec(),
         };
-        Ok(json!({ "rev": r.n, "dirty": dirty }))
+        Ok(json!({ "rev": r.n, "dirty": dirty, "locked": self.locked, "has_lock": self.locked || self.pass.is_some() }))
     }
 
     // ---- drafts and outbox ----
@@ -1460,6 +1553,124 @@ pub(crate) mod tests {
         assert_eq!(j(two.backup_import(blob, "correct horse".into()))["imported"], 1);
         let a2 = &j(two.accounts_list())["accounts"][0];
         assert_eq!((a2["id"].clone(), a2["epoch"].clone(), a2["policy"].clone()), (json!(acct), json!(1), json!("time:7")));
+    }
+
+    fn accounts_file(d: &Dir) -> Vec<u8> {
+        std::fs::read(d.0.join("accounts.json")).unwrap()
+    }
+
+    const PASS: &str = "a long passphrase";
+
+    #[test]
+    fn a_store_with_no_lock_opens_as_before() {
+        let d = Dir::new("nolock");
+        let acct = {
+            let mut c = open(&d);
+            j(c.account_create("Asha".into(), "per_board".into()))["account"]["id"].as_str().unwrap().to_string()
+        };
+        assert_eq!(accounts_file(&d)[0], b'[', "plain JSON list");
+        let mut c = open(&d);
+        let v = j(c.changes(String::new()));
+        assert_eq!((v["locked"].clone(), v["has_lock"].clone()), (json!(false), json!(false)));
+        assert_eq!(j(c.accounts_list())["accounts"][0]["id"], json!(acct));
+        assert_eq!(code(c.lock_now()), "invalid");
+        assert_eq!(j(c.unlock(PASS.into()))["locked"], false, "nothing to open");
+    }
+
+    #[test]
+    fn a_locked_store_refuses_posts_and_keys_but_a_wrong_passphrase_changes_nothing() {
+        let d = Dir::new("lock");
+        let mut c = open(&d);
+        let (acct, board, thread) = setup(&mut c);
+        assert_eq!(code(c.lock_set("short".into())), "invalid");
+        assert_eq!(accounts_file(&d)[0], b'[', "a refused lock leaves the plain file");
+        let v = j(c.lock_set(PASS.into()));
+        assert_eq!((v["locked"].clone(), v["has_lock"].clone()), (json!(false), json!(true)));
+        assert!(accounts_file(&d).starts_with(b"cairn-lock-1:"));
+        assert_eq!(code(c.lock_set(PASS.into())), "invalid", "already set");
+        // still open: it posts, and a new account is saved sealed
+        j(c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "open".into(), who("uid", "", false), String::new()));
+        settle(&mut c);
+        j(c.account_rotate(acct.clone()));
+        assert!(accounts_file(&d).starts_with(b"cairn-lock-1:"));
+
+        assert_eq!(j(c.lock_now())["locked"], true);
+        assert_eq!(j(c.changes(String::new()))["locked"], true);
+        for r in [
+            c.reply_create(acct.clone(), board.clone(), thread.clone(), String::new(), "no".into(), who("uid", "", false), String::new()),
+            c.thread_create(acct.clone(), board.clone(), "t".into(), "no".into(), who("anonymous", "", false), String::new()),
+            c.board_create(acct.clone(), "B".into(), String::new()),
+            c.identity_preview(acct.clone(), board.clone(), "uid".into()),
+            c.accounts_list(),
+            c.account_create("X".into(), "never".into()),
+            c.account_rotate(acct.clone()),
+            c.backup_export("correct horse".into()),
+            c.lock_set(PASS.into()),
+        ] {
+            assert_eq!(code(r), "locked");
+        }
+        assert_eq!(j(c.outbox_list())["entries"].as_array().unwrap().len(), 3, "a refused post leaves no outbox entry");
+        j(c.boards_list()); // public reads still work
+
+        let before = accounts_file(&d);
+        assert_eq!(code(c.unlock("wrong passphrase".into())), "wrong_passphrase");
+        assert_eq!(code(c.lock_clear("wrong passphrase".into())), "wrong_passphrase");
+        assert_eq!(accounts_file(&d), before, "a wrong passphrase does not touch the file");
+        assert_eq!(j(c.changes(String::new()))["locked"], true);
+
+        assert_eq!(j(c.unlock(PASS.into()))["locked"], false);
+        assert_eq!(j(c.accounts_list())["accounts"][0]["epoch"], 1);
+        j(c.reply_create(acct, board, thread.clone(), String::new(), "again".into(), who("uid", "", false), String::new()));
+        settle(&mut c);
+        assert_eq!(j(c.thread_view(thread))["thread"]["reply_count"], 2);
+    }
+
+    #[test]
+    fn a_restart_comes_up_locked_then_opens_and_lock_clear_returns_to_plain() {
+        let d = Dir::new("lock-restart");
+        let (acct, board, thread);
+        {
+            let mut c = open(&d);
+            (acct, board, thread) = setup(&mut c);
+            j(c.lock_set(PASS.into()));
+        }
+        // a post that was mining when the app stopped, no worker
+        {
+            let mut fo = Forum::open(&d.0, FAST).unwrap();
+            assert!(fo.locked);
+            let m = json!({ "k": "thread", "a": acct, "b": board, "w": { "mode": "anonymous" }, "h": (now_ms() + 1) << 16 });
+            fo.ob.set_draft("p1", "Late", "mined after unlock", &m.to_string(), 0).unwrap();
+            fo.ob.submit("p1", 0).unwrap();
+            fo.commit().unwrap();
+        }
+        let mut c = open(&d);
+        assert_eq!(j(c.changes(String::new()))["locked"], true);
+        assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "no".into(), who("uid", "", false), String::new())), "locked");
+        let states: Vec<_> = j(c.outbox_list())["entries"].as_array().unwrap().iter().map(|e| e["state"].clone()).collect();
+        assert!(states.contains(&json!("mining")), "the open entry stays mining, not turned into a draft: {states:?}");
+        assert_eq!(code(c.unlock("wrong passphrase".into())), "wrong_passphrase");
+        j(c.unlock(PASS.into()));
+        settle(&mut c);
+        assert_eq!(j(c.board_view(board.clone()))["threads"].as_array().unwrap().len(), 2, "the held post was mined");
+
+        // clear: plain again, and a restart opens with no passphrase
+        assert_eq!(code(c.lock_clear("wrong passphrase".into())), "wrong_passphrase");
+        let v = j(c.lock_clear(PASS.into()));
+        assert_eq!((v["locked"].clone(), v["has_lock"].clone()), (json!(false), json!(false)));
+        assert_eq!(accounts_file(&d)[0], b'[');
+        assert_eq!(code(c.lock_clear(PASS.into())), "invalid", "nothing to clear");
+        drop(c);
+        let mut c = open(&d);
+        assert_eq!(j(c.changes(String::new()))["locked"], false);
+        assert_eq!(j(c.accounts_list())["accounts"][0]["id"], json!(acct));
+        j(c.reply_create(acct, board, thread, String::new(), "plain".into(), who("uid", "", false), String::new()));
+
+        // a locked app can also be cleared straight away
+        j(c.lock_set(PASS.into()));
+        j(c.lock_now());
+        j(c.lock_clear(PASS.into()));
+        assert_eq!(accounts_file(&d)[0], b'[');
+        j(c.accounts_list());
     }
 
     #[test]

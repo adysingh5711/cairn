@@ -43,6 +43,17 @@ pub trait CairnCoreModule: Send + 'static {
     fn backup_export(&mut self, password: String) -> String;
     /// Merges the accounts of a backup. Returns `{"ok":true,"imported":N,"accounts":[..]}`.
     fn backup_import(&mut self, blob: String, password: String) -> String;
+    /// Optional passphrase lock for the seed file (off by default). Each answers `{"ok":true,"locked":bool,"has_lock":bool}`.
+    /// While locked, `accounts_list`, `account_*`, `backup_*` and every post, edit or retract fail with code `locked`.
+    /// A wrong passphrase fails with `wrong_passphrase` and leaves the file as it was. At least 8 characters to set.
+    /// Seals `accounts.json`. The app stays open until `lock_now` or a restart.
+    fn lock_set(&mut self, passphrase: String) -> String;
+    /// Back to the plain file. Also opens a locked app.
+    fn lock_clear(&mut self, passphrase: String) -> String;
+    /// Opens a locked app. `changes` reports `locked`, so a UI can show an unlock screen.
+    fn unlock(&mut self, passphrase: String) -> String;
+    /// Locks now: seeds and passphrase leave memory. Needs a passphrase to be set.
+    fn lock_now(&mut self) -> String;
     /// `{"ok":true,"boards":[{id,name,description,min_pow,threads,created_ms,last_ms,unread}]}`, most active first.
     /// `unread` is the number of unread posts in the board (see `mark_read`).
     fn boards_list(&mut self) -> String;
@@ -112,6 +123,7 @@ pub trait CairnCoreModule: Send + 'static {
 
     /// What changed since `since_rev` (a `rev` from an earlier answer; empty means never). Cheap: no view is built,
     /// so a UI can poll it and refetch only what is dirty. Drives the same loop as the other reads.
+    /// Also `"locked"` and `"has_lock"`: `locked` is true while the seed file is sealed and not opened.
     /// `{"ok":true,"rev":N,"dirty":["boards","board:<id>","thread:<id>","outbox","accounts","network","drafts","prefs"]}`.
     /// A rev that is unknown or older than the last 256 changes lists everything, with `board:*` and `thread:*`
     /// for every board and thread view.
@@ -229,6 +241,26 @@ impl CairnCoreModule for Cairn {
     fn backup_import(&mut self, blob: String, password: String) -> String {
         guard(|| {
             forum::call(&self.f, |f| f.backup_import(&blob, &password))
+        })
+    }
+    fn lock_set(&mut self, passphrase: String) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.lock_set(&passphrase))
+        })
+    }
+    fn lock_clear(&mut self, passphrase: String) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.lock_clear(&passphrase))
+        })
+    }
+    fn unlock(&mut self, passphrase: String) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.unlock(&passphrase))
+        })
+    }
+    fn lock_now(&mut self) -> String {
+        guard(|| {
+            forum::call(&self.f, |f| f.lock_now())
         })
     }
     fn boards_list(&mut self) -> String {

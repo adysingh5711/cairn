@@ -225,24 +225,49 @@ The UI never says a post is sent before it is sent. A post goes into a saved out
 
 Limit: "Sent" means the post came back to us from the network, or Delivery reported the send. It does not mean that a given reader has it.
 
-## 9. The plaintext seed file (a known limit)
+## 9. The seed file and the optional passphrase lock
 
-The seeds of your accounts sit in `accounts.json` in the data folder. The file is plain JSON. It is not encrypted. This is a known limit.
+The seeds of your accounts sit in `accounts.json` in the data folder. The lock is off by default. With the lock off, the file is plain JSON and it is not encrypted. With the lock on, the file is one sealed line that starts with `cairn-lock-1:`.
 
-What Cairn does today:
+What Cairn does with the lock off:
 
 - Cairn writes the file in four steps (`write_atomic` in `logic/src/persist.rs`). It writes a temporary file. It flushes it. It sets mode 0600 on Unix. It renames it over the old file. Only your user can read it.
 - A file that exists but does not parse is an error. Cairn does not start empty, because an empty start overwrites the seeds (`Forum::open` in `src/forum.rs`).
 - The account list that the UI receives never holds seeds (`accounts_list` in `src/forum.rs`).
 
-What this means:
+What the lock does (`lock_set`, `lock_clear`, `unlock`, `lock_now` in `src/forum.rs`):
 
-- Anyone who can read your data folder, as you or as an administrator, can read your seeds and sign as you. A copy of the folder in a cloud backup or a disk image carries them.
-- Malware that runs as you can read the file.
+- `lock_set` seals the file under a passphrase of at least 8 characters. It uses the same sealing as the backup in section 10: Argon2id and XChaCha20-Poly1305 (`seal_store` in `logic/src/backup.rs`). The prefix `cairn-lock-1:` is bound to the data, so a backup line cannot pass for a sealed file.
+- The write is atomic. A crash leaves the old file or the new one.
+- On start, a sealed file puts the app in the locked state. Cairn does not read any seed. `changes` reports `"locked":true` so the UI can show an unlock screen.
+- While locked, every call that needs a key fails with the error code `locked`. This covers posts, edits, retracts, new boards, the account list, new and rotated accounts, backups and the identity preview. A refused post leaves no outbox entry. Posts that were still mining when the app stopped wait. They start again after `unlock`.
+- A wrong passphrase fails with the code `wrong_passphrase`. Cairn only reads the file to check it, so the file does not change.
+- `lock_now` drops the seeds and the passphrase from memory. Their buffers are zeroed when they are dropped.
+- `lock_clear` returns to the plain file. It needs the right passphrase.
+- Cairn never logs a passphrase.
 
-What tests cover: `restart_reloads_accounts_posts_drafts_and_mutes` (`src/forum.rs`) proves that accounts reload. `local_list_roundtrips_and_atomic_write_leaves_no_temp` (`logic/src/persist.rs`) proves the atomic write leaves no temporary file. No test checks the 0600 mode. We state it from the code.
+What the lock does not protect:
 
-Plan: an optional passphrase lock that seals this file with the same sealing as the backup in section 10. It is a later slice (A10 and A11 in `docs/idea-docs/remaining-work.md`). Until it ships, treat the data folder as a secret.
+- Memory while the app is unlocked. The seeds are in memory. The passphrase is also in memory, because Cairn reseals the file each time an account changes.
+- A post that is being mined when you lock keeps its one signing key until the mining ends. This takes seconds.
+- A weak passphrase. An attacker with a copy of the file can guess offline. Argon2id makes each guess slow. It does not make a short passphrase safe.
+- Malware that runs as you while the app is unlocked. It can read memory.
+- A person who sees your network traffic. The lock does not hide your IP address (see "Network limits").
+- Posts and boards. They are public by design. The lock only covers the seeds.
+- With the lock off, anyone who can read your data folder can read your seeds and sign as you. A copy of the folder in a cloud backup or a disk image carries them.
+
+What tests cover:
+
+| Protection | Test |
+|---|---|
+| A wrong passphrase fails, the right one opens, a backup line is not a sealed file | `store_roundtrips_wrong_passphrase_fails_and_a_backup_line_is_not_a_store` (`logic/src/backup.rs`) |
+| A file with no lock opens as before | `a_store_with_no_lock_opens_as_before` (`src/forum.rs`) |
+| A locked store refuses posts and key use. A wrong passphrase does not change the file | `a_locked_store_refuses_posts_and_keys_but_a_wrong_passphrase_changes_nothing` (`src/forum.rs`) |
+| A restart comes up locked. `unlock` opens it. `lock_clear` returns to plain | `a_restart_comes_up_locked_then_opens_and_lock_clear_returns_to_plain` (`src/forum.rs`) |
+| Accounts reload after a restart | `restart_reloads_accounts_posts_drafts_and_mutes` (`src/forum.rs`) |
+| The atomic write leaves no temporary file | `local_list_roundtrips_and_atomic_write_leaves_no_temp` (`logic/src/persist.rs`) |
+
+No test checks the 0600 mode or that memory is clear after `lock_now`. We state both from the code. The UI for the lock is a later slice (A11 in `docs/idea-docs/remaining-work.md`).
 
 ## 10. Password-sealed backup
 
