@@ -45,7 +45,11 @@ jobs:
           scripts/qmltest.sh
   # Builds both portable .lgx packages and checks that metadata.json survives packaging.
   build:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
@@ -60,7 +64,7 @@ jobs:
       - run: python3 scripts/check-lgx-manifest.py result-ui/*.lgx ui/metadata.json
       - uses: actions/upload-artifact@v4
         with:
-          name: lgx
+          name: lgx-${{ matrix.os }}
           path: |
             result-core/*.lgx
             result-ui/*.lgx
