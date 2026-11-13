@@ -51,6 +51,7 @@ Date of all entries: 2026-11-06.
 - Decision: Every board gets one Storage snapshot for each day (at most 1 MiB, signed posts only). A pointer (`SnapshotRef`) goes out on the index topic `/cairn/1/idx/proto`. A volunteer history node downloads and keeps every snapshot. Anyone can run one (`docs/history-node.md`). The README discloses it. The app works without it. The owner confirmed this.
 - Honest limit: a blob is fetchable only while a holder is online. If no holder is online, a new user sees no old posts until one is.
 - Why: Delivery and the Store peers keep only recent messages. Storage is the one Logos module that keeps files, and it needs no server that users do not run themselves.
+- Status 2026-11-14: snapshots stay experimental. A `connect` to the holder let a 16 KiB blob pass two times, but the snapshot check still failed (`docs/m0-findings.md` M0-k). Agora needed patches to Storage and libp2p, which we cannot ship.
 - Revisit when: Storage keeps blobs without a holder, or snapshots prove unreliable in tests (`docs/m0-findings.md`).
 
 ## D9 Extras after the must-haves
@@ -63,6 +64,7 @@ Date of all entries: 2026-11-06.
 
 - Decision: Images go through Storage (up to 2 MiB). The event carries the CID and the sha256. Delivery does not carry image bytes.
 - Why: Delivery is for small messages. Storage already holds the snapshots.
+- Status 2026-11-14: images stay parked until Storage downloads are proven (`docs/m0-findings.md` M0-k).
 - Revisit when: Storage proves too slow for images.
 
 ## D11 Chat direct messages

@@ -5,6 +5,7 @@
 #   OFFLINE=1   stop A after the upload and before B fetches (does the fleet keep the blob?)
 #   SIZES="1024 8192 ..."  sweep: A uploads one random text blob per size (bytes), then for each size a fresh B (new data dir)
 #                          fetches it, 120 s limit each; prints "size N: PASS|FAIL s". Needs no other mode.
+#   HOLDER=1       A9: B calls storage_module `connect` to A (peer id and addrs read from A) before each download
 #   CFG_A / CFG_B   JSON for CAIRN_STORAGE_CFG of a node (e.g. {"bootstrap-node":["spr:..."],"nat":"extip:127.0.0.1"})
 # Work dir: $CAIRN_STORAGE_DIR (default /tmp/cairn-storage-two-node), wiped at start. Each node gets its own HOME,
 # because storage_module `init` writes $HOME/.logos_storage/config.json.
@@ -32,7 +33,7 @@ ctl() { local n=$1; shift; HOME="$W/$n/home" LOGOSCORE_CONFIG_DIR="$W/$n/cfg" "$
 call() { local n=$1; shift; ctl "$n" call cairn_core "$@" | jq -r '.result'; }
 up() {
   local n=$1 cfg=${2:-}; mkdir -p "$W/$n/home"
-  HOME="$W/$n/home" CAIRN_STORAGE_CFG="$cfg" LOGOSCORE_CONFIG_DIR="$W/$n/cfg" "$LS" -D -m "$W/mods" --persistence-path "$W/$n/data" >>"$W/$n/log" 2>&1 &
+  HOME="$W/$n/home" CAIRN_STORAGE_CFG="$cfg" CAIRN_STORAGE_HOLDER="${HOLDER_JSON:-}" LOGOSCORE_CONFIG_DIR="$W/$n/cfg" "$LS" -D -m "$W/mods" --persistence-path "$W/$n/data" >>"$W/$n/log" 2>&1 &
   echo $! >"$W/$n/pid"
   for _ in $(seq 60); do ctl "$n" status >/dev/null 2>&1 && break; sleep 1; done
   ctl "$n" load-module delivery_module >/dev/null
@@ -42,6 +43,16 @@ up() {
 down() { ctl "$1" stop >/dev/null 2>&1 || true; kill "$(cat "$W/$1/pid" 2>/dev/null)" 2>/dev/null || true; sleep 1; }
 trap 'down a; down b' EXIT
 fail() { echo "$*"; echo FAIL; exit 1; }
+
+# holder: with HOLDER=1, put A's peer id and announced addrs in HOLDER_JSON, which B's node reads (store_blob.rs dial_holder).
+holder() {
+  [ "${HOLDER:-0}" = 1 ] || return 0
+  local d id
+  d="$(ctl a call storage_module debug | jq -c '.result.value | if type == "string" then fromjson else . end')"
+  id="$(jq -r '.id // empty' <<<"$d")"; [ -n "$id" ] || id="$(ctl a call storage_module peerId | jq -r '.result.value // .result')"
+  HOLDER_JSON="$(jq -nc --arg p "$id" --argjson a "$(jq -c '.addrs // []' <<<"$d")" '{peer:$p,addrs:$a}')"
+  echo "holder: $HOLDER_JSON"
+}
 
 # job <node> <method> <arg>: start a Storage job, poll storage_status each second, print the job JSON. Limit 120 s.
 job() {
@@ -68,6 +79,7 @@ if [ -n "${SIZES:-}" ]; then
   until [ "$(ctl a call storage_module debug | jq -r '.result.value | if type == "string" then fromjson else . end | .addrs | length' 2>/dev/null || echo 0)" -gt 0 ] 2>/dev/null; do
     [ $((SECONDS - t)) -lt 120 ] || { echo "A announced no address"; break; }; sleep 2
   done
+  holder
   i=0
   for sz in $SIZES; do
     cid="${C[$i]:-}"; i=$((i + 1)); [ -n "$cid" ] || { echo "size $sz: SKIP (no cid)"; continue; }
@@ -96,6 +108,7 @@ until [ "$(ctl a call storage_module debug | jq -r '.result.value | if type == "
   [ $((SECONDS - t)) -lt 120 ] || fail "A announced no address within 120 s"; sleep 2
 done
 echo "A announces an address after $((SECONDS - T0)) s from the upload ($((SECONDS - t)) s waited)"
+holder
 if [ "${OFFLINE:-0}" = 1 ]; then down a; echo "A stopped before B fetches"; fi
 up b "${CFG_B:-}"
 # B asks again until it works, 120 s in all (the DHT may not hold A's record yet).

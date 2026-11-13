@@ -112,6 +112,20 @@ fn payload(ev: &EventData) -> Option<Value> {
     }
 }
 
+/// A9 test hook: `CAIRN_STORAGE_HOLDER` is `{"peer":"<peer id>","addrs":["/ip4/..."]}`. Before a download, call
+/// `connect` on the holder (as Forumer does), then give the link a moment. A failure is only logged.
+/// ponytail: the announcement carries no holder address yet. Read it from there if this fixes the stall.
+fn dial_holder(p: &PluginProxy) {
+    let Some(h) = std::env::var("CAIRN_STORAGE_HOLDER").ok().and_then(|v| serde_json::from_str::<Value>(&v).ok()) else {
+        return;
+    };
+    match call(p, "connect", json!([h["peer"], h["addrs"]]), CALL) {
+        Ok(v) => eprintln!("store_blob: connect to holder: {v}"),
+        Err(e) => eprintln!("store_blob: connect to holder failed: {e}"),
+    }
+    std::thread::sleep(Duration::from_secs(3));
+}
+
 /// `{"success", "value", "error"}` is the answer of a `result` method. Anything else is the value.
 fn value_of(v: Value) -> Result<Value, String> {
     match v.get("success") {
@@ -378,6 +392,7 @@ impl Blobs {
             self.seq.fetch_add(1, Ordering::Relaxed)
         ));
         let r = self.with_node(|p, ev| {
+            dial_holder(p);
             Self::fetch_to(p, ev, cid, &path, false, DOWNLOAD)?;
             let len = std::fs::metadata(&path).map_err(|e| format!("download {cid}: {e}"))?.len();
             if len == 0 || len > max.min(MAX_BLOB) as u64 {

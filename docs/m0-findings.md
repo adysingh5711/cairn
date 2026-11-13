@@ -160,3 +160,21 @@ Check: `scripts/store-retention.sh`. It runs one host with `delivery_module` onl
 - Result: all six nodes gave the same answers. The oldest message was 71 h 39 min old (257947 s) for the 7 d span and for the 30 d span. For 48 h it was 47 h 34 min. A span that grows past 72 h does not reach further back, so the fleet keeps about 72 hours (71.6 h measured).
 - Limits of this run: one run at 18:13 UTC, message ages come from the sender's clock, and the nodes may change their retention later. The 71 h cap leaves a margin of 39 minutes.
 - Change: `SPAN_MAX_MS` is now 71 hours (was 48). The README text and `docs/security.md` say 71 hours. Forumer asks for 30 days, but the fleet cannot answer that far back. Older history needs peers or Storage snapshots.
+
+# M0-k: Storage download with a `connect` to the holder (2026-11-14)
+One idea, from slice A9: call `connect` on `storage_module` to the holder before the download, as Forumer does. Nothing else was tried.
+
+What changed (test hook only): `store_blob.rs` has `dial_holder`. If the env var `CAIRN_STORAGE_HOLDER` (`{"peer":"<peer id>","addrs":[...]}`) is set, `download` calls `connect(peer, addrs)` and waits 3 s before `downloadToUrl`. `scripts/storage-two-node.sh` got `HOLDER=1`: it reads A's peer id and announced addresses from A and gives them to B. The Cairn announcement does not carry a holder address yet.
+
+Check: `HOLDER=1 SIZES="16384" scripts/storage-two-node.sh`, two runs in a row, fresh B each time, A online.
+
+| Run | Result | Detail |
+|---|---|---|
+| 1 | PASS, 91 s | B log shows `connect` twice (answer null). The first try stalled, the retry passed. File: `docs/e2e/storage-two-node-connect-run1-2026-11-14.out`, B log `storage-two-node-connect-run1-b.log` |
+| 2 | PASS, 45 s | One `connect`, one try. File: `docs/e2e/storage-two-node-connect-run2-2026-11-14.out`, B log `storage-two-node-connect-run2-b.log` |
+
+- Result: 16 KiB passed two times in a row. In M0-h the same size failed in one run (123 s).
+- Honest limit: I did not run a control (the same check without `connect`) on the same day. The network was different between M0-h and now, and run 1 still needed a retry. So this is not proof that `connect` is the cause. The listed addresses are relay addresses, not direct ones.
+- Snapshot check: `RUNS=1 HOLDER=0 scripts/snapshot-e2e.sh` (file `docs/e2e/snapshot-e2e-2026-11-14.out`) FAILED. A uploaded and announced the snapshot (46 s). B, fresh, had no thread after 420 s: `manifest: timed out waiting for Storage`. This script does not pass a holder address to B, because the announcement has none, so it did not use `connect`. The snapshot path is therefore unchanged and still not proven.
+- Next, if the user wants it: put the holder peer id and addresses in the snapshot announcement, have the fetch call `connect` first, and run a control. That changes the wire format, so it needs a decision.
+- Agora needed patches to Storage and libp2p for public downloads. We cannot ship a patched Storage module.

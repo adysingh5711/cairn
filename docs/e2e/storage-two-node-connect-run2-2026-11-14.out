@@ -1,0 +1,5 @@
+build: cairn_core, delivery_module, storage_module
+warning: Git tree '/Users/aditya/Dev/Hackathons/forum-app-logos' has uncommitted changes
+size 16384: A uploaded, cid zDvZRwzmA97ZkXpM8pEAR3oMWuAK8XnAU2trsFDrSbkC7FThyMgK
+holder: {"peer":"16Uiu2HAm53fH4UNEc1ePaMVpJNbUhMkYeDx5uN4A3zhQw5PCC6er","addrs":["/ip4/178.128.140.206/tcp/8070/p2p/16Uiu2HAm3xPbYz2zsq5XVGDCMqKhhNXZWyYV6WLVv3yzzUiRJWnW/p2p-circuit","/ip4/178.128.140.206/tcp/8070/mix-transport/An67-cPFkDpqyeTEjDPbhtN8NUxt9S-niBc5QRLyc2xrfadHgJmHjhbhrmTY2S86xaAz0wkgJnLzjEsjWAApyTU=/p2p/16Uiu2HAm3xPbYz2zsq5XVGDCMqKhhNXZWyYV6WLVv3yzzUiRJWnW/p2p-circuit","/ip4/34.123.182.254/tcp/8070/p2p/16Uiu2HAm17wqb6L3gNU1n2jNTbQGXXYS6wqm9QbHCtoWCypN9NEM/p2p-circuit","/ip4/34.123.182.254/tcp/8070/mix-transport/AlSbmSoZT3knJOqgs5Yj0sRMdqsKFXfQzCToeCy-lDFqbF-MKuV_t9DxFFCJOMz_jpm5K6GjhNNYQHblKnvOVQQ=/p2p/16Uiu2HAm17wqb6L3gNU1n2jNTbQGXXYS6wqm9QbHCtoWCypN9NEM/p2p-circuit","/ip4/178.128.140.206/tcp/8070/p2p/16Uiu2HAm3xPbYz2zsq5XVGDCMqKhhNXZWyYV6WLVv3yzzUiRJWnW/p2p-circuit/mix-transport/Ao7xTCEzqNYc_h5ivgWCvk8i7UXwj9ZFQg6fGqeBPLBvXeoT_XVSwZExI9GRuvAkupWd5fGeVTNRzdMbazMwizA="]}
+size 16384: PASS 45 s (incl. node start)

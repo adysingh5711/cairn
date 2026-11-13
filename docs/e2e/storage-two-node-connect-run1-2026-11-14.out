@@ -1,0 +1,27 @@
+build: cairn_core, delivery_module, storage_module
+warning: Git tree '/Users/aditya/Dev/Hackathons/forum-app-logos' has uncommitted changes
+warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15001 milliseconds; retrying in 50 ms (attempt 1/5)
+warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15001 milliseconds; retrying in 30 ms (attempt 2/5)
+warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15001 milliseconds; retrying in 284 ms (attempt 3/5)
+warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15001 milliseconds; retrying in 698 ms (attempt 4/5)
+warning: unable to download 'https://cache.nix.logos.co/public/nix-cache-info': Timeout was reached (28) Connection timed out after 15001 milliseconds
+these 8 derivations will be built:
+  /nix/store/172vcd71264x91gv97z44hzbmlysndyl-logos-cairn_core-derived-lidl.drv
+  /nix/store/5k19374dsmiijbmnayzgrr4f44lhvynp-logos-cairn_core-rust-scaffold.drv
+  /nix/store/q3f4z5ydv7p7y5yar6d8vky99bylm82f-cargo-vendor-dir.drv
+  /nix/store/yngmg28mh0361973k9l11z54xa1pfajl-logos-cairn_core-rust-src.drv
+  /nix/store/hrc20asy03cqh40dddl7vlvlj5wj45nd-cairn_core-0.0.1.drv
+  /nix/store/jxyyz0md7g421yvggpvcm1ji05y2llvp-logos-cairn_core-module-lib-0.0.1.drv
+  /nix/store/q3gjjvy0g4apk26f4r46qbj61k4nkl6h-logos-cairn_core-module-lib-lgx-0.0.1.drv
+  /nix/store/xzcakb07c74j3r0xlkms1m13slzkbzp0-logos-cairn_core-module-lib-install.drv
+building '/nix/store/172vcd71264x91gv97z44hzbmlysndyl-logos-cairn_core-derived-lidl.drv'...
+building '/nix/store/q3f4z5ydv7p7y5yar6d8vky99bylm82f-cargo-vendor-dir.drv'...
+building '/nix/store/5k19374dsmiijbmnayzgrr4f44lhvynp-logos-cairn_core-rust-scaffold.drv'...
+building '/nix/store/yngmg28mh0361973k9l11z54xa1pfajl-logos-cairn_core-rust-src.drv'...
+building '/nix/store/hrc20asy03cqh40dddl7vlvlj5wj45nd-cairn_core-0.0.1.drv'...
+building '/nix/store/jxyyz0md7g421yvggpvcm1ji05y2llvp-logos-cairn_core-module-lib-0.0.1.drv'...
+building '/nix/store/q3gjjvy0g4apk26f4r46qbj61k4nkl6h-logos-cairn_core-module-lib-lgx-0.0.1.drv'...
+building '/nix/store/xzcakb07c74j3r0xlkms1m13slzkbzp0-logos-cairn_core-module-lib-install.drv'...
+size 16384: A uploaded, cid zDvZRwzkxS4mRVESCSAtAvCZREtm41XuNQb75LdRASHUSfZdSHcz
+holder: {"peer":"16Uiu2HAm2ze1fZVvvfzDrAuziEXy3kH6p5eRbupF9kpKEuMHv81C","addrs":["/ip4/128.140.55.128/tcp/8299/p2p/16Uiu2HAkwUMRUmXgY1gkUvkfEfxw52oRD2CgVRxa7F8kJW2hw5et/p2p-circuit","/ip4/128.140.55.128/tcp/8299/mix-transport/Ah5nIjds2Lq96ZrE5WSb16M6IBueTodW3rcXAd1zfqJ1koY24AFukOQ5aQb36QhpdSXE1DZw-aHpVGfq_A7ahi4=/p2p/16Uiu2HAkwUMRUmXgY1gkUvkfEfxw52oRD2CgVRxa7F8kJW2hw5et/p2p-circuit","/ip4/128.140.55.128/tcp/8499/p2p/16Uiu2HAmKRRjSxvkNWM7iHbXuSANCrrLmopXWtQshSDuFQ4YqHuG/p2p-circuit","/ip4/128.140.55.128/tcp/8299/p2p/16Uiu2HAkwUMRUmXgY1gkUvkfEfxw52oRD2CgVRxa7F8kJW2hw5et/p2p-circuit/mix-transport/AnBzwBHwx6XWpEIzRHJbtuJ-eF9QfXYWWOWZJp2_nFlP4K69WN8Mgk_1Omeenw-4sI-xbcBabB1Ag7NEKGYRZUo="]}
+size 16384: PASS 91 s (incl. node start)
