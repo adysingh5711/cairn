@@ -72,3 +72,9 @@ Date of all entries: 2026-11-06.
 - Decision: Direct messages through Chat are optional and come last.
 - Why: They are not part of the forum core. Chat is not a required module.
 - Revisit when: All other work is done.
+
+## D12 No holder address in the snapshot announcement
+
+- Decision: The public snapshot announcement does not carry the Storage holder's peer id or addresses. Storage snapshots stay experimental. Images (D10) stay parked. The test hook `CAIRN_STORAGE_HOLDER` stays test only.
+- Why: Slice A9 (commit d80910c, `docs/m0-findings.md` M0-k) showed that a 16 KiB download can pass when the downloader connects to the holder. The snapshot download still failed, because the manifest timed out at 420 s. A public post with holder addresses would show the holder's network address to everyone. That contradicts the privacy goal.
+- Revisit when: Storage ships a way to find holders without addresses in posts.
