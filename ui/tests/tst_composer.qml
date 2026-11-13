@@ -63,6 +63,16 @@ TestCase {
         verify(p.problem.indexOf("2 bytes over") > 0)
     }
 
+    function test_alias_lookalike_problem() {
+        var p = createTemporaryObject(pickerC, tc, { accounts: [acct], mode: "alias" })
+        p.aliasName = "ANONYMOUS"
+        verify(p.problem.indexOf("Anonymous") > 0)
+        p.aliasName = "dead-beef"
+        verify(p.problem.indexOf("key") > 0)
+        p.aliasName = "Moss"
+        compare(p.problem, "")
+    }
+
     function test_last_mode_per_board() {
         var p = createTemporaryObject(pickerC, tc, { accounts: [acct] })
         p.mode = "anonymous"

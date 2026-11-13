@@ -73,6 +73,14 @@ function entryFor(list, id) { return id && list ? (list.find(function (e) { retu
 // An unsent post goes back to a draft in the Outbox: only threads and replies that are still mining or failed (as OutboxRow).
 function draftable(e) { return !!e && (e.state === "failed" || e.state === "mining") && (e.kind === "thread" || e.kind === "reply") }
 
+// Why a name cannot be used as an alias ("" when it can): it reads as Anonymous or as a key (8+ hex digits).
+// Same rule as the core (alias_problem in event.rs); the core is the one that enforces it.
+function aliasProblem(name) {
+    var n = (name || "").toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]/g, "")
+    if (n === "anonymous") return "That name reads as Anonymous. Pick another."
+    if (n.length >= 8 && /^[0-9a-f]+$/.test(n)) return "That name looks like a key. Pick another."
+    return ""
+}
 // Bytes of a string as UTF-8: the core caps text, title and alias in bytes, not characters.
 function utf8len(s) {
     s = s || ""

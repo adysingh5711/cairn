@@ -27,7 +27,8 @@ ColumnLayout {
     // Why this choice cannot be posted yet, in words ("" when it can).
     readonly property string problem: mode !== "alias" ? ""
         : aliasBytes === 0 ? "Type a name to post under."
-        : aliasBytes > maxAlias ? "The name is " + (aliasBytes - maxAlias) + " bytes over the " + maxAlias + " byte limit." : ""
+        : aliasBytes > maxAlias ? "The name is " + (aliasBytes - maxAlias) + " bytes over the " + maxAlias + " byte limit."
+        : F.aliasProblem(aliasName)
     readonly property var modes: [
         { id: "uid", label: "As you", stone: "uid" },
         { id: "alias", label: "Under a name", stone: "alias" },
@@ -169,7 +170,7 @@ ColumnLayout {
             maximumLength: 1000
             countText: mp.aliasBytes + "/" + mp.maxAlias
             countOver: mp.aliasBytes > mp.maxAlias
-            error: mp.aliasBytes > mp.maxAlias ? mp.problem : ""
+            error: mp.aliasBytes > mp.maxAlias || F.aliasProblem(mp.aliasName) !== "" ? mp.problem : ""
         }
         FrameCheck { text: "Show my id with this name"; checked: mp.showUid; onToggled: mp.showUid = checked }
     }

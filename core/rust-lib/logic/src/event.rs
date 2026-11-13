@@ -67,6 +67,32 @@ pub enum Body {
     Link { old: Key, old_sig: Vec<u8> },
 }
 
+/// Bidi overrides and isolates, which flip how a name reads.
+fn is_bidi(c: char) -> bool {
+    matches!(c, '\u{061C}' | '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+}
+
+/// An alias with control and bidi characters removed and the ends trimmed. Run on create and on
+/// display, never on decode: an old event must still decode as it was signed.
+#[must_use]
+pub fn clean_alias(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control() && !is_bidi(*c)).collect::<String>().trim().to_string()
+}
+
+/// Why this alias must not be used ("" is fine): it reads as "Anonymous" or as a key fingerprint
+/// (8 or more hex digits), once case, spaces and punctuation are ignored. Create and display only.
+#[must_use]
+pub fn alias_problem(name: &str) -> Option<&'static str> {
+    let n: String = name.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect();
+    if n == "anonymous" {
+        Some("That name reads as Anonymous. Pick another.")
+    } else if n.len() >= 8 && n.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some("That name looks like a key. Pick another.")
+    } else {
+        None
+    }
+}
+
 impl Body {
     /// The author mode, for the kinds that carry one.
     #[must_use]
@@ -262,6 +288,40 @@ mod tests {
                 let d = decode(&sign(&k, u).bytes).unwrap();
                 assert_eq!(d.u.body.who(), Some(&who));
             }
+        }
+    }
+
+    #[test]
+    fn alias_problem_refuses_anonymous_look_alikes_in_any_case() {
+        for n in ["anonymous", "Anonymous", "AnOnYmOuS", " a.n-o n_y m o u s! "] {
+            assert!(alias_problem(n).is_some(), "{n}");
+        }
+        assert!(alias_problem("Moss").is_none());
+        assert!(alias_problem("anonymously").is_none());
+    }
+
+    #[test]
+    fn alias_problem_refuses_eight_or_more_hex_digits() {
+        for n in ["deadbeef", "DEAD-BEEF", "ABCD 1234", "0123456789"] {
+            assert!(alias_problem(n).is_some(), "{n}");
+        }
+        assert!(alias_problem("deadbee").is_none()); // 7 digits
+        assert!(alias_problem("Moss1234abcd").is_none()); // not all hex
+    }
+
+    #[test]
+    fn clean_alias_strips_bidi_and_control_characters() {
+        assert_eq!(clean_alias("\u{202E}Mo\u{0}ss\n"), "Moss");
+        assert_eq!(clean_alias("  \u{2066}Fern\u{2069} "), "Fern");
+        assert_eq!(clean_alias("a\u{061C}b\u{200F}c"), "abc");
+    }
+
+    #[test]
+    fn old_events_with_look_alike_aliases_still_decode() {
+        let k = new_key();
+        for name in ["Anonymous", "deadbeef0000", "\u{202E}evil"] {
+            let e = sign(&k, reply(alias(name, true)));
+            assert_eq!(decode(&e.bytes).unwrap().u.body.who(), Some(&alias(name, true)));
         }
     }
 

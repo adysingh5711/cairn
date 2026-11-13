@@ -307,11 +307,14 @@ fn who_arg(v: &Value) -> Result<Who, E> {
         Some("uid") => Ok(Who::Uid),
         Some("anonymous") => Ok(Who::Anonymous),
         Some("alias") => {
-            let name = v["name"].as_str().unwrap_or("").trim();
+            let name = event::clean_alias(v["name"].as_str().unwrap_or(""));
             if name.is_empty() || name.len() > MAX_ALIAS {
                 return invalid(format!("an alias is 1 to {MAX_ALIAS} bytes"));
             }
-            Ok(Who::Alias { name: name.into(), show_uid: v["show_uid"].as_bool().unwrap_or(false) })
+            if let Some(why) = event::alias_problem(&name) {
+                return invalid(why);
+            }
+            Ok(Who::Alias { name, show_uid: v["show_uid"].as_bool().unwrap_or(false) })
         }
         _ => invalid("who.mode is uid, alias or anonymous"),
     }
@@ -327,8 +330,8 @@ fn author_json(a: &Author) -> Value {
     match a {
         Author::Uid(k) => json!({ "kind": "uid", "key": hex(k), "fingerprint": fp(k), "label": format!("uid {}", fp(k)) }),
         Author::Alias { name, uid } => json!({
-            "kind": "alias", "name": name, "key": uid.map(|k| hex(&k)), "fingerprint": uid.map(|k| fp(&k)),
-            "label": uid.map_or_else(|| name.clone(), |k| format!("{name} ({})", fp(&k))),
+            "kind": "alias", "name": event::clean_alias(name), "key": uid.map(|k| hex(&k)), "fingerprint": uid.map(|k| fp(&k)),
+            "label": uid.map_or_else(|| event::clean_alias(name), |k| format!("{} ({})", event::clean_alias(name), fp(&k))),
         }),
         Author::Anonymous => json!({ "kind": "anonymous", "label": "Anonymous" }),
     }
@@ -1188,6 +1191,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn alias_with_bidi_or_control_characters_is_stored_clean() {
+        let d = Dir::new("alias_clean");
+        let mut c = open(&d);
+        let (acct, board, _) = setup(&mut c);
+        j(c.thread_create(acct, board.clone(), "t".into(), "x".into(), who("alias", "\u{202E}Mo\u{7}ss ", false), String::new()));
+        settle(&mut c);
+        let threads = j(c.board_view(board))["threads"].clone();
+        let t = threads.as_array().unwrap().iter().find(|t| t["title"] == "t").unwrap();
+        assert_eq!(t["author"]["name"], "Moss");
+    }
+
+    #[test]
     fn anonymous_posts_use_different_keys_and_none_is_the_uid_key() {
         let d = Dir::new("anon");
         let mut c = open(&d);
@@ -1465,6 +1480,9 @@ pub(crate) mod tests {
         assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), "not json".into(), String::new())), "invalid");
         assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), who("robot", "", false), String::new())), "invalid");
         assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), who("alias", "", false), String::new())), "invalid");
+        for bad in ["ANONYMOUS", "dead beef", "\u{202E}"] {
+            assert_eq!(code(c.thread_create(acct.clone(), board.clone(), "t".into(), "x".into(), who("alias", bad, false), String::new())), "invalid", "{bad}");
+        }
         assert_eq!(code(c.thread_create("nobody".into(), board.clone(), "t".into(), "x".into(), uid.clone(), String::new())), "not_found");
         assert_eq!(code(c.thread_create(acct.clone(), "00".repeat(32), "t".into(), "x".into(), uid.clone(), String::new())), "not_found");
         assert_eq!(code(c.reply_create(acct.clone(), board.clone(), board.clone(), String::new(), "x".into(), uid.clone(), String::new())), "not_found");
