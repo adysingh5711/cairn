@@ -70,7 +70,7 @@ fn now_ms() -> i64 {
 }
 
 /// Asks the Store peers (in order, first to answer wins) for messages on `topic` since `since_ms`
-/// (at most 48 h back), at most `limit`. `allow` is asked before each page. Err lists why each peer failed.
+/// (at most 71 h back), at most `limit`. `allow` is asked before each page. Err lists why each peer failed.
 fn store_fetch(
     topic: &str,
     since_ms: i64,

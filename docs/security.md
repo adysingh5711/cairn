@@ -355,7 +355,7 @@ Storage snapshots are optional. One signed snapshot per board and day goes to Lo
 | Part size and part count | `CHUNK`, `MAX_PARTS` | 8 KiB and 16 |
 | Manifest size | `MAX_MANIFEST` | 4096 bytes |
 | Events in a snapshot | `MAX_EVENTS` | 8192 |
-| Store look-back | `SPAN_MAX_MS` in `logic/src/store.rs` | 48 hours |
+| Store look-back | `SPAN_MAX_MS` in `logic/src/store.rs` | 71 hours |
 | Store pages | `PAGE_MAX`, `PAGES_MAX` | 100 events, 5 pages |
 
 | Protection | Test |
@@ -368,7 +368,7 @@ Storage snapshots are optional. One signed snapshot per board and day goes to Lo
 | A tampered blob imports nothing and is not retried | `a_tampered_blob_imports_nothing_and_is_not_retried` (`src/net.rs`) |
 | A missing holder is retried with backoff | `a_missing_holder_is_retried_with_backoff_until_one_is_online` (`src/net.rs`) |
 | A bogus pointer does not silence a node that holds the day | `a_bogus_ref_does_not_silence_a_node_that_holds_the_day` (`src/net.rs`) |
-| The Store look-back is capped at 48 hours | `since_is_capped_at_48_hours` (`logic/src/store.rs`) |
+| The Store look-back is capped at 71 hours | `since_is_capped_at_71_hours` (`logic/src/store.rs`) |
 | A late node recovers from the Store, then follows live | `a_late_node_catches_up_from_the_store_then_follows_live_and_replies_come_back` (`src/net.rs`) |
 | A node with no history recovers from a snapshot alone | `a_snapshot_is_published_once_and_a_node_with_no_history_recovers_from_it_alone` (`src/net.rs`) |
 

@@ -35,7 +35,7 @@ Date: 2026-11-06. Check: `scripts/late-joiner.sh`. Result: PASS (two runs). Unit
 3. B starts on a fresh data dir, reaches `Ready` (7 s), and calls `store_query(topic, since = A's first send, 100)`.
 4. B's `poll` returns all 3 with `"source":"store"` (limit 120 s). It took under 1 s after `Ready`.
 
-`store_query` lives in `cairn_core` (`link.rs`). The rules are in `logic/src/store.rs`: the request, the page parser, the 48 h cap on `since`, and a paging loop with at most 100 messages per page, 5 pages and 500 messages. It tries the six `logos.dev` entry nodes in order until one answers. Results go through `State::receive`, so they dedupe by hash against live and backfill messages.
+`store_query` lives in `cairn_core` (`link.rs`). The rules are in `logic/src/store.rs`: the request, the page parser, the 71 h cap on `since` (measured, see M0-j), and a paging loop with at most 100 messages per page, 5 pages and 500 messages. It tries the six `logos.dev` entry nodes in order until one answers. Results go through `State::receive`, so they dedupe by hash against live and backfill messages.
 
 ## Answers
 - **Which Store peers answered?** All six `logos.dev` entry nodes (`delivery-01` and `delivery-02` in do-ams3, gc-us-central1-a and ac-cn-hongkong-c) answered `statusCode 200` for the same topic and each returned the same 6 messages. The check itself used `delivery-01.do-ams3`. No failures.
@@ -153,3 +153,10 @@ Check: `RUNS=1 HOLDER=1 scripts/snapshot-e2e.sh` (one run, stopped by hand at 40
 - B and C each tried A's manifest CID once in the passes that were logged (a 1 KB blob, about 30 s per try) and got "failed to get manifest". The index topic also carried 7 refs of earlier runs whose holders are gone, so a fresh node spent most of 420 s on those, about 30 s each.
 - What this shows: with parts of 8 KiB or less the transfer did not become reliable on logos.dev. The first block, the manifest, did not come from an online uploader in 420 s. The stall is before the data moves, so smaller parts do not fix it. The M0-h 1 KiB result (110 s) pointed the same way.
 - What is proven: the format, the checks and the resume logic in `cargo test` (fake Storage), the Network page text in `scripts/qmltest.sh`, and the upload side on the real node (A). Not proven: any download on the live network, a history node serving a part, a snapshot of more than one part.
+
+# M0-j: Store retention on logos.dev (2026-11-13)
+Check: `scripts/store-retention.sh`. It runs one host with `delivery_module` only, then asks each of the six fleet Store nodes (the list in `logic/src/store.rs`) for the oldest message since now minus 1 h, 6 h, 24 h, 48 h, 7 d and 30 d. It sets no topic filter, so traffic of any app counts. I did not need to publish a test message: the nodes already hold traffic from other apps.
+
+- Result: all six nodes gave the same answers. The oldest message was 71 h 39 min old (257947 s) for the 7 d span and for the 30 d span. For 48 h it was 47 h 34 min. A span that grows past 72 h does not reach further back, so the fleet keeps about 72 hours (71.6 h measured).
+- Limits of this run: one run at 18:13 UTC, message ages come from the sender's clock, and the nodes may change their retention later. The 71 h cap leaves a margin of 39 minutes.
+- Change: `SPAN_MAX_MS` is now 71 hours (was 48). The README text and `docs/security.md` say 71 hours. Forumer asks for 30 days, but the fleet cannot answer that far back. Older history needs peers or Storage snapshots.

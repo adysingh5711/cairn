@@ -39,7 +39,7 @@ Taken from a real run of two Basecamp profiles (`docs/real-run.md`). The theme f
 ### Offline catch-up layers
 
 1. Delivery backfill. When you come back online, Delivery fetches the messages that you missed.
-2. Store query. Cairn asks the Store peers for messages since you last saw one. The query reaches back at most 48 hours.
+2. Store query. Cairn asks the Store peers for messages since you last saw one. The query reaches back at most 71 hours. This is the measured Store retention of the Logos fleet (about 72 hours).
 3. Peer digest sync. Peers compare short digests and send each other what is missing.
 4. Storage snapshots. One signed snapshot per board and day. Best effort. See "What is not proven".
 

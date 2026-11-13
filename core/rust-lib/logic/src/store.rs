@@ -20,8 +20,8 @@ pub const PAGE_MAX: usize = 100;
 pub const PAGES_MAX: usize = 5;
 /// Per-query timeout handed to Delivery.
 pub const QUERY_TIMEOUT_MS: i64 = 10_000;
-/// A query looks back at most this far (architecture 6.2: capped at 48 h).
-pub const SPAN_MAX_MS: i64 = 48 * 3600 * 1000;
+/// A query looks back at most this far. The fleet keeps about 71.6 h (docs/m0-findings.md, M0-j), so 71 h.
+pub const SPAN_MAX_MS: i64 = 71 * 3600 * 1000;
 
 /// One `StoreQueryRequest`. `since_ms` is in ms, the wire wants ns. Oldest first.
 #[must_use]
@@ -164,7 +164,7 @@ mod tests {
     }
 
     #[test]
-    fn since_is_capped_at_48_hours() {
+    fn since_is_capped_at_71_hours() {
         assert_eq!(clamp_since(0, SPAN_MAX_MS + 5), 5);
         assert_eq!(clamp_since(100, SPAN_MAX_MS + 5), 100);
     }
