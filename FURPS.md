@@ -46,6 +46,39 @@ Cairn is a forum that runs as a Logos Basecamp app. Users keep a full copy of th
 - [x] FURPS self-assessment (this file).
 - [x] MIT and Apache-2.0 dual license.
 
+## Evidence Table
+
+One row for each line of LP-0026. States: Done, Partly, Not yet, Owner action. A video scene is the plan in `docs/video-script.md`. The video is not recorded, so a scene is not proof. Run logs are in `docs/e2e/`. Test names are in `core/rust-lib/logic/src`, `core/rust-lib/src` and `ui/tests`.
+
+| Criterion | State | Proof |
+|---|---|---|
+| Realistic topics and organic conversations | Owner action | None. Nobody outside the project uses Cairn. The video script says so in Scene 12 (`docs/video-script.md`). |
+| No centralised server or service | Done | Each client holds a full replica (`core/rust-lib/logic/tests/convergence.rs`, test `any_delivery_order_with_duplicates_gives_the_same_state`). `docs/decisions.md` D2 and D8. The `logos.dev` entry nodes are an open question for the organizers (`docs/SUBMISSION-CHECKLIST.md`). |
+| Logos Delivery for posts | Done | `docs/e2e/forum-e2e-2026-11-13.out` (12 PASS), `docs/e2e/late-joiner-2026-11-13.out`, `docs/e2e/returning-user-2026-11-13.out`, `docs/real-run.md`. |
+| Logos Storage | Partly | Experimental. Tests: `a_snapshot_is_published_once_and_a_node_with_no_history_recovers_from_it_alone` (`core/rust-lib/src/net.rs`) and the snapshot tests in `core/rust-lib/logic/src/snapshot.rs`. Real network: a 16 KiB download passed twice (`docs/e2e/storage-two-node-connect-run1-2026-11-14.out`, `docs/e2e/storage-two-node-connect-run2-2026-11-14.out`), the snapshot check failed (`docs/e2e/snapshot-e2e-2026-11-14.out`). `docs/m0-findings.md` M0-k. `docs/decisions.md` D8 and D12. `docs/security.md` section 14. |
+| Logos Chat | Not yet | Optional. Not used. `docs/decisions.md` D11. |
+| Testnet 0.4, end to end | Not yet | The network has not launched. Runs use `logos.dev` with Delivery 0.3.3. Re-pin plan: `docs/pins.md`, `scripts/repin-check.sh`, `docs/decisions.md` D5. |
+| One or more accounts | Done | Tests in `core/rust-lib/logic/src/keys.rs` (`accounts_are_isolated`) and `core/rust-lib/logic/src/backup.rs`. UI: `ui/tests/tst_account_pages.qml`. Video: Scene 3 and 6. |
+| Create topics and reply | Done | `core/rust-lib/logic/src/reducer.rs` (`replies_form_a_tree_through_parent`). `docs/e2e/forum-e2e-2026-11-13.out` (steps 1 to 3). `docs/real-run.md` (A posts, B replies). `ui/tests/tst_thread.qml`. Video: Scene 4 and 5. |
+| Reply by uid, by alias, or without an id | Done | `core/rust-lib/logic/src/event.rs` (`every_who_mode_roundtrips_on_thread_and_reply`, `alias_without_uid_carries_no_uid_bytes`), `core/rust-lib/logic/src/reducer.rs` (`who_modes_show_the_right_author`), `ui/tests/tst_composer.qml`. `docs/security.md` section 3. Video: Scene 5. |
+| Identity rotation or a policy for it | Done | `core/rust-lib/logic/src/keys.rs` (`manual_rotation_changes_keys`, `time_based_rotates_on_day_boundaries_since_creation`, `anonymous_keys_always_differ`). `docs/security.md` sections 4 and 5. Video: Scene 6. |
+| Optional extra: own flair | Done | Local search (`core/rust-lib/logic/src/search.rs`, `ui/tests/tst_search.qml`), unread markers (`core/rust-lib/logic/src/unread.rs`, `ui/tests/tst_unread.qml`), Network page (`ui/src/pages/NetworkPage.qml`). Video: Scene 8 and 9. |
+| Basecamp GUI with local build steps, loadable in Basecamp | Done | `README.md` (build steps). `docs/real-run.md` (loads in Basecamp 0.3.2 with a test driver, screenshots in `docs/screenshots/`). No person has used it with a mouse and keyboard yet. Video: Scene 2 and 11. |
+| Pre-built in a Logos module catalog | Owner action | A local test catalog works (`docs/catalog.md`). No public catalog exists. |
+| Usable by a non-expert, clear error and pending states | Partly | Pending and error states: `ui/tests/tst_outbox.qml` (`test_failed_rows_say_why_in_plain_words`), `ui/tests/tst_pages.qml`. Screenshots: `docs/screenshots/real-a-a-sees-reply.png`. No test with a real non-expert. Video: Scene 3 to 8. |
+| Reusable components, sound design | Done | The logic crate has no IO (`core/rust-lib/logic/src/lib.rs`). `ui/src/components/` holds the UI parts. `docs/decisions.md`. Video: Scene 11. |
+| Offline: a means to get past messages | Done | A fresh node reads the history (`docs/e2e/late-joiner-2026-11-13.out`, 3 of 3). A returning node was offline 10 min and showed all 3 replies (`docs/e2e/returning-user-2026-11-13.out`). Store keeps about 72 h and the look-back is 71 h (`docs/m0-findings.md` M0-j, `scripts/store-retention.sh`, test `since_is_capped_at_71_hours` in `core/rust-lib/logic/src/store.rs`). A user offline for more than 71 h relies on peers or Storage, and Storage is experimental. Video: Scene 10. |
+| A failed send keeps the text for a retry | Done | `core/rust-lib/logic/src/outbox.rs` (`offline_then_retry_resends_the_same_event`, `restart_restores_drafts_and_pending`), `a_post_made_offline_waits_in_the_outbox_then_goes_out_with_the_same_id` (`core/rust-lib/src/net.rs`), `docs/e2e/forum-e2e-2026-11-13.out` (steps 4 and 5). `docs/security.md` section 8. Video: Scene 7. |
+| Does not flood the network | Partly | Tested in code, not under load on the network. `core/rust-lib/logic/src/budget.rs` (`posts_burst_three_then_one_per_five_seconds_then_twenty_per_ten_minutes`, `fifty_nodes_and_a_thousand_posts_stay_inside_the_budget`, `forged_requests_never_take_room_from_own_posts`). `docs/security.md` sections 6, 7 and 13. Video: Scene 9. |
+| Sound software design and architecture | Done | `docs/decisions.md`, `README.md` (layout), `docs/security.md`. `core/rust-lib/logic/tests/convergence.rs`. Video: Scene 11. |
+| CI green on the default branch | Owner action | `.github/workflows/ci.yml` exists and has never run. The owner pushes the repository and fixes what fails. |
+| README with end-to-end usage | Partly | `README.md` has deployment and Basecamp steps. It has no program addresses, because Cairn has no chain program. It still has TODO fields for the catalog URL, the CI badge and the video. |
+| Recorded video demo | Owner action | The script is `docs/video-script.md`. The owner records it. |
+| FURPS self-assessment | Partly | This file. The submitter name and the repository URL are TODO fields. |
+| Evaluators run from a clean environment | Not yet | Cairn was built only on one Mac. `docs/SUBMISSION-CHECKLIST.md`. |
+| MIT and Apache-2.0 dual license | Done | `LICENSE-MIT`, `LICENSE-APACHE`, `THIRD_PARTY_LICENSES`. |
+| No use of the blockchain module | Done | Not used. `docs/video-script.md` Scene 11. |
+
 ## FURPS Self-Assessment
 
 ### Functionality
@@ -100,7 +133,7 @@ Status: structure good, CI not run.
 - CI: `.github/workflows/ci.yml` has jobs `logic`, `core`, `qml` and `build`. It has never run. Status: not green, not red, not run. TODO: owner pushes the repository and fixes what fails.
 - Pins are exact and in one table (`docs/pins.md`). Decisions are in `docs/decisions.md`. Run logs are dated (`docs/m0-findings.md`, `docs/real-run.md`).
 - A CI guard stops regex literals in the UI code, which can crash under Basecamp's hardened runtime.
-- Gaps: no run from a clean machine. The Rust SDK source is staged by Nix and is not in git. No `security.md` threat model (the limits are in `README.md`). Account seeds are plain files until an app lock exists.
+- Gaps: no run from a clean machine. The Rust SDK source is staged by Nix and is not in git. The threat model is in `docs/security.md`. Account seeds are plain files until an app lock exists.
 
 ## Supporting Materials
 
