@@ -5,6 +5,7 @@
 #   5. A comes back: the post is delivered with the same id, and B sees it.
 # Usage: scripts/forum-e2e.sh      Prints PASS or FAIL per step, then the result. Work dir: $CAIRN_E2E_DIR
 # (default /tmp/cairn-forum-e2e), wiped at start. Needs: nix, jq, and a logoscore binary ($LOGOSCORE, PATH, or /nix/store).
+# Mining is slow in the dev build (a board takes about 70 s), so the "sent" waits are 300 s.
 # Builds the dev variant (.#install), because the logoscore in the Nix store is a dev host.
 set -uo pipefail
 NIX="${NIX:-nix}"; command -v "$NIX" >/dev/null 2>&1 || NIX=/nix/var/nix/profiles/default/bin/nix
@@ -62,10 +63,10 @@ echo "== A up, creates a board and a thread"
 up a; ready a || { step "A reaches Ready" 1; exit 1; }
 ACCT_A=$(call a account_create "Asha" per_board | jq -r .account.id)
 BK=$(call a board_create "$ACCT_A" "General-$TAG" "e2e board" | jq -r .local_id)
-until_ok 60 sent a "$BK"; step "A board is sent" $?
+until_ok 300 sent a "$BK"; step "A board is sent" $?
 BOARD=$(call a boards_list | jq -r '.boards[0].id')
 TK=$(call a thread_create "$ACCT_A" "$BOARD" "Hello $TAG" "first post" "$UID_MODE" "" | jq -r .local_id)
-until_ok 60 sent a "$TK"; step "A thread is sent" $?
+until_ok 300 sent a "$TK"; step "A thread is sent" $?
 THREAD=$(call a board_view "$BOARD" | jq -r '.threads[0].id')
 echo "  board $BOARD thread $THREAD"
 echo "  A network: $(call a network_status | jq -c '{link,topics:(.topics|length),counters:.counters|{sent,received}}')"
@@ -80,14 +81,14 @@ echo "  B network: $(call b network_status | jq -c '{topics:(.topics|length),cou
 echo "== B replies, A sees it"
 ACCT_B=$(call b account_create "Bo" per_board | jq -r .account.id)
 RK=$(call b reply_create "$ACCT_B" "$BOARD" "$THREAD" "" "reply from B $TAG" "$UID_MODE" "" | jq -r .local_id)
-until_ok 60 sent b "$RK"; step "3a B reply is sent" $?
+until_ok 300 sent b "$RK"; step "3a B reply is sent" $?
 until_ok 120 has_reply a "reply from B $TAG"; step "3b A sees the reply" $?
 
 echo "== A offline: restart A's host and do not start its link, then post"
 down a; up a
 OK=$(call a thread_create "$ACCT_A" "$BOARD" "Offline $TAG" "typed while offline" "$UID_MODE" "" | jq -r .local_id)
 queued() { [ "$(outbox_state a "$OK")" = queued ]; }
-until_ok 30 queued
+until_ok 300 queued
 step "4a the post waits in the outbox as queued" $?
 sleep 5
 OID=$(call a outbox_list | jq -r --arg k "$OK" '.entries[] | select(.key==$k) | .id')

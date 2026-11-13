@@ -104,13 +104,15 @@ From the driver log:
 
 Run again: `scripts/real-run.sh` (add `SKIP_BUILD=1` to reuse `result-core` and `result-ui`). It wipes only `real-a` and `real-b`.
 
-## Returning user (2026-11-13): script ready, not run yet
-`scripts/returning-user.sh` tests a user who was offline. A and B exchange a post. B stops. A sends 3 replies and stops. B waits `OFFLINE_MIN` minutes (default 10), starts the same profile, and must show the 3 replies. The script prints PASS or FAIL and writes `docs/e2e/returning-user-<date>.out`.
+## Forum end to end and returning user (2026-11-13): PASS
+Both scripts ran on `logos.dev` with the Delivery module 0.3.3 dev build and `logosctl` as the host. `scripts/lib-host.sh` maps the old `logoscore` flags, and it needed no change.
 
-Result: not run. No result exists, so there is no PASS here.
+**Forum end to end** (`scripts/forum-e2e.sh`, log `docs/e2e/forum-e2e-2026-11-13.out`): PASS, all 11 steps. A and B were Ready in 6 to 8 s. B found the board and the thread through catch-up (`received_store` 2). B's reply reached A. A's post written while offline stayed `queued`, then went out with the same id, and B saw it.
 
-The host is no longer the problem. `logosctl` is the new name of `logoscore`, and it is also a dev host (`darwin-arm64-dev`). `scripts/lib-host.sh` now lets every test script use it. It maps `-m` and `--persistence-path` to `<config-dir>/modules` and `<config-dir>/data`, `load-module` to `module load`, and `stop` to `daemon stop`. A check on 2026-11-13 started a `logosctl` daemon this way, found `cairn_core` in the modules dir, and stopped it.
+**Returning user** (`OFFLINE_MIN=10 scripts/returning-user.sh`, log `docs/e2e/returning-user-2026-11-13.out`): PASS. B was offline from 23:23:47 to 23:33:47, with A gone. B started again, was Ready in 7 s, and showed all 3 replies. The result line is: `PASS: B showed all 3 replies after 10 min offline`.
 
-The blocker is the build. The Nix store on this Mac was cleaned, so the scripts must build again with the network. `cairn_core` cannot build offline, and the dev variant of `delivery_module` 0.3.3 is not on disk. The only Delivery package on disk is the portable `.lgx`, and `logosctl` refuses it ("no variant matching this platform"). The agent was not allowed to run `nix build github:logos-co/logos-delivery-module/v0.3.3#install`.
+Which layer caught up: Delivery backfill. The B log shows "recv service backfilling missed messages after coming back online" and "missed messages detected, checking store" (`missedCount=2`). The `logos.dev` Store node was queried 4 times. B counted `received` 3 and `received_store` 0. This run did not use the peer digest or Storage layers.
 
-To run it: approve that build (the scripts run it themselves), then `OFFLINE_MIN=10 scripts/returning-user.sh`. Then put the PASS or FAIL line here.
+A first run of `forum-e2e.sh` failed. The cause was timing, not the product. The dev build of `cairn_core` is not optimised, so mining a board takes about 70 s. The script waited only 60 s for "sent", so it saw no board and failed every step after it (log kept as `docs/e2e/forum-e2e-2026-11-13-run1.out`). The waits for "sent" and "queued" are now 300 s in both scripts. The second run passed. The 60 s waits would pass again with a release build.
+
+Delivery module: v0.3.3. Core: `cairn_core` 0.0.1, built from this repo with Nix on this Mac. The `cache.nix.logos.co` cache was unreachable during the build, so Nix built from source.

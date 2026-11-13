@@ -69,10 +69,10 @@ echo "== A up, creates a board and a thread"
 up a; ready a || { step "A reaches Ready" 1; exit 1; }
 ACCT_A=$(call a account_create "Asha" per_board | jq -r .account.id)
 BK=$(call a board_create "$ACCT_A" "Returning-$TAG" "returning-user board" | jq -r .local_id)
-until_ok 60 sent a "$BK"; step "A board is sent" $?
+until_ok 300 sent a "$BK"; step "A board is sent" $?
 BOARD=$(call a boards_list | jq -r '.boards[0].id')
 TK=$(call a thread_create "$ACCT_A" "$BOARD" "Hello $TAG" "first post" "$UID_MODE" "" | jq -r .local_id)
-until_ok 60 sent a "$TK"; step "A thread is sent" $?
+until_ok 300 sent a "$TK"; step "A thread is sent" $?
 THREAD=$(call a board_view "$BOARD" | jq -r '.threads[0].id')
 echo "  board $BOARD thread $THREAD"
 sleep 10
@@ -82,7 +82,7 @@ up b; ready b || { step "B reaches Ready" 1; exit 1; }
 until_ok 90 has_thread b "$THREAD"; step "1a B sees the thread" $?
 ACCT_B=$(call b account_create "Bo" per_board | jq -r .account.id)
 RK=$(call b reply_create "$ACCT_B" "$BOARD" "$THREAD" "" "reply from B $TAG" "$UID_MODE" "" | jq -r .local_id)
-until_ok 60 sent b "$RK"; step "1b B reply is sent" $?
+until_ok 300 sent b "$RK"; step "1b B reply is sent" $?
 until_ok 120 has_reply a "reply from B $TAG"; step "1c A sees the reply" $?
 [ "$FAILED" = 0 ] || { echo "FAIL: the exchange did not work, so the offline test does not start"; exit 1; }
 
@@ -91,7 +91,7 @@ down b
 T_B_DOWN=$(date +%s)
 for i in 1 2 3; do
   K=$(call a reply_create "$ACCT_A" "$BOARD" "$THREAD" "" "while-away-$i $TAG" "$UID_MODE" "" | jq -r .local_id)
-  until_ok 60 sent a "$K"; step "2.$i A reply $i is sent" $?
+  until_ok 300 sent a "$K"; step "2.$i A reply $i is sent" $?
 done
 [ "$FAILED" = 0 ] || { echo "FAIL: A could not send, so the offline test does not start"; exit 1; }
 sleep 10   # let the Store peers keep the replies

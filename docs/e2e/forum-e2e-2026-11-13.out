@@ -1,0 +1,26 @@
+build: cairn_core and delivery_module
+warning: Git tree '/Users/aditya/Dev/Hackathons/forum-app-logos' has uncommitted changes
+== A up, creates a board and a thread
+  node a Ready in 8 s
+PASS  A board is sent
+PASS  A thread is sent
+  board 00000102738ec6734336a18c7c083cd4a88eaa5441f7536ae92adf6c0ad5e399 thread 00001b6078bcf35ec7b90ca0d4399dc6d50b7a69afed377d908790ba505aea4d
+  A network: {"link":"Ready","topics":4,"counters":{"sent":5,"received":1}}
+== B starts later and catches up
+  node b Ready in 7 s
+PASS  2a B sees the board (directory catch-up)
+PASS  2b B sees the thread (board catch-up)
+  B network: {"topics":4,"counters":{"received":3,"received_store":2}}
+== B replies, A sees it
+PASS  3a B reply is sent
+PASS  3b A sees the reply
+== A offline: restart A's host and do not start its link, then post
+PASS  4a the post waits in the outbox as queued
+PASS  4b it is still queued after 5 s, with an id (00003ed436161303bb5b97ee56f478d81957ec2138e4297eec8fbbe6547cae7d)
+== A comes back
+  node a Ready in 7 s
+PASS  5a the post is delivered (state sent)
+PASS  5b the id is unchanged
+PASS  5c B sees it with the same id
+  A network: {"link":"Ready","outbox_pending":0,"last_seen":1794592315435,"counters":{"deferred":0,"dropped":{"bad_pow":0,"bad_sig":0,"board":0,"full":0,"global":0,"intake":0,"key":0,"malformed":0,"wrong_topic":0},"received":0,"received_store":0,"sent":4,"suppressed":0}}
+PASS

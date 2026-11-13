@@ -1,0 +1,41 @@
+build: cairn_core and delivery_module
+warning: Git tree '/Users/aditya/Dev/Hackathons/forum-app-logos' has uncommitted changes
+== A up, creates a board and a thread
+  node a Ready in 7 s
+PASS  A board is sent
+PASS  A thread is sent
+  board 000001d3c92fdcc26c798de604ad3c63a9addf82c3df99619a4075f47e00b173 thread 00001edcd3a09081b70d7354444ad77d6953cc224b2d37af9dc10aff43c3ce3b
+== B up, sees the thread, replies, A sees the reply (the exchange)
+  node b Ready in 6 s
+PASS  1a B sees the thread
+PASS  1b B reply is sent
+PASS  1c A sees the reply
+== B stops. A sends 3 replies, then A stops
+PASS  2.1 A reply 1 is sent
+PASS  2.2 A reply 2 is sent
+PASS  2.3 A reply 3 is sent
+== B stays offline for 10 minutes (from 23:23:47)
+  offline 0 of 10 min
+  offline 1 of 10 min
+  offline 2 of 10 min
+  offline 3 of 10 min
+  offline 4 of 10 min
+  offline 5 of 10 min
+  offline 6 of 10 min
+  offline 7 of 10 min
+  offline 8 of 10 min
+  offline 9 of 10 min
+== B starts again (same profile, A is gone)
+  node b Ready in 7 s
+PASS  3.1 B shows reply 1
+PASS  3.2 B shows reply 2
+PASS  3.3 B shows reply 3
+  B network: {"link":"Ready","topics":5,"counters":{"received":3,"received_store":0}}
+  B log, catch-up lines:
+    [2026-11-13 23:33:56.073] [info] [logos] [delivery_module] DeliveryModuleImpl::storeQuery called with peerAddr: /dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby
+    [2026-11-13 23:33:56.570] [out] [delivery_module] INF 2026-11-13 23:33:56.570+05:30 recv service backfilling missed messages after coming back online tid=7867228
+    [2026-11-13 23:33:56.964] [out] [delivery_module] INF 2026-11-13 23:33:56.964+05:30 missed messages detected, checking store for missed messages tid=7867228 pubsubTopic=/waku/2/rs/3/0 missedCount=2
+    [2026-11-13 23:33:57.658] [info] [logos] [delivery_module] DeliveryModuleImpl::storeQuery called with peerAddr: /dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby
+    [2026-11-13 23:33:59.133] [info] [logos] [delivery_module] DeliveryModuleImpl::storeQuery called with peerAddr: /dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby
+    [2026-11-13 23:33:59.753] [info] [logos] [delivery_module] DeliveryModuleImpl::storeQuery called with peerAddr: /dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmTUbnxLGT9JvV6mu9oPyDjqHK4Phs1VDJNUgESgNSkuby
+PASS: B showed all 3 replies after 10 min offline
