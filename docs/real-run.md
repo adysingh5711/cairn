@@ -107,6 +107,10 @@ Run again: `scripts/real-run.sh` (add `SKIP_BUILD=1` to reuse `result-core` and 
 ## Returning user (2026-11-13): script ready, not run yet
 `scripts/returning-user.sh` tests a user who was offline. A and B exchange a post. B stops. A sends 3 replies and stops. B waits `OFFLINE_MIN` minutes (default 10), starts the same profile, and must show the 3 replies. The script prints PASS or FAIL and writes `docs/e2e/returning-user-<date>.out`.
 
-Result: not run. This Mac has no `logoscore` binary. The Nix store holds only `logosctl`, and the script stops with "no logoscore binary". The agent was not allowed to build `logoscore` from GitHub. No result exists, so there is no PASS here.
+Result: not run. No result exists, so there is no PASS here.
 
-To run it: `LOGOSCORE=/path/to/logoscore OFFLINE_MIN=10 scripts/returning-user.sh`. Then put the PASS or FAIL line here.
+The host is no longer the problem. `logosctl` is the new name of `logoscore`, and it is also a dev host (`darwin-arm64-dev`). `scripts/lib-host.sh` now lets every test script use it. It maps `-m` and `--persistence-path` to `<config-dir>/modules` and `<config-dir>/data`, `load-module` to `module load`, and `stop` to `daemon stop`. A check on 2026-11-13 started a `logosctl` daemon this way, found `cairn_core` in the modules dir, and stopped it.
+
+The blocker is the build. The Nix store on this Mac was cleaned, so the scripts must build again with the network. `cairn_core` cannot build offline, and the dev variant of `delivery_module` 0.3.3 is not on disk. The only Delivery package on disk is the portable `.lgx`, and `logosctl` refuses it ("no variant matching this platform"). The agent was not allowed to run `nix build github:logos-co/logos-delivery-module/v0.3.3#install`.
+
+To run it: approve that build (the scripts run it themselves), then `OFFLINE_MIN=10 scripts/returning-user.sh`. Then put the PASS or FAIL line here.
