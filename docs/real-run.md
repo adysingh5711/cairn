@@ -103,3 +103,10 @@ From the driver log:
 5. Stop: `kill $(cat $TMPDIR/cairn-real-run/a.pid) $(cat $TMPDIR/cairn-real-run/b.pid)`.
 
 Run again: `scripts/real-run.sh` (add `SKIP_BUILD=1` to reuse `result-core` and `result-ui`). It wipes only `real-a` and `real-b`.
+
+## Returning user (2026-11-13): script ready, not run yet
+`scripts/returning-user.sh` tests a user who was offline. A and B exchange a post. B stops. A sends 3 replies and stops. B waits `OFFLINE_MIN` minutes (default 10), starts the same profile, and must show the 3 replies. The script prints PASS or FAIL and writes `docs/e2e/returning-user-<date>.out`.
+
+Result: not run. This Mac has no `logoscore` binary. The Nix store holds only `logosctl`, and the script stops with "no logoscore binary". The agent was not allowed to build `logoscore` from GitHub. No result exists, so there is no PASS here.
+
+To run it: `LOGOSCORE=/path/to/logoscore OFFLINE_MIN=10 scripts/returning-user.sh`. Then put the PASS or FAIL line here.
