@@ -65,3 +65,9 @@ function outboxEdit(b, key, done) { call(b, "outbox_edit", [key], done) }
 function outboxDiscard(b, key, done) { call(b, "outbox_discard", [key], done) }
 function networkStatus(b, done) { call(b, "network_status", [], done) }
 function changes(b, rev, done) { call(b, "changes", [String(rev || "")], done) }
+// Passphrase lock (optional). Every answer is {ok:true, locked, has_lock} or {ok:false, error:{code:"locked"|"wrong_passphrase"|"invalid", message}}.
+// The passphrase goes to the core and nowhere else: callers never log it or keep it.
+function lockSet(b, passphrase, done) { call(b, "lock_set", [passphrase], done) }
+function lockClear(b, passphrase, done) { call(b, "lock_clear", [passphrase], done) }
+function unlock(b, passphrase, done) { call(b, "unlock", [passphrase], done) }
+function lockNow(b, done) { call(b, "lock_now", [], done) }

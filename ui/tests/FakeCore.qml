@@ -23,6 +23,9 @@ QtObject {
     property bool holdSearch: false            // search replies wait in `held` (call each function to answer)
     property var held: []
     property var preview: null                 // identity_preview answer; null: worked out from the account policy (previewFor)
+    property bool locked: false                // passphrase lock: sealed and not opened (accounts_list answers `locked`)
+    property bool hasLock: false
+    property string lockPass: ""
     property string rev: "2"
     property var dirty: ["boards", "accounts", "outbox", "network", "drafts", "board:*", "thread:*"]
 
@@ -49,9 +52,23 @@ QtObject {
     function callModuleAsync(mod, method, args, cb) {
         calls.push({ method: method, args: args })
         var r = { ok: true }
-        if (method === "changes") { r.rev = rev; r.dirty = dirty }
+        if (method === "changes") { r.rev = rev; r.dirty = dirty; r.locked = locked; r.has_lock = hasLock }
+        else if (method === "lock_set" || method === "lock_clear" || method === "unlock" || method === "lock_now") {
+            var bad = function (code, message) { return { ok: false, error: { code: code, message: message } } }
+            if (method === "lock_set") {
+                if (locked) r = bad("locked", "the app is locked")
+                else if (hasLock) r = bad("invalid", "a passphrase is already set, clear it first")
+                else if (args[0].length < 8) r = bad("invalid", "passphrase must be at least 8 characters")
+                else { lockPass = args[0]; hasLock = true }
+            } else if (method === "lock_now") {
+                if (!hasLock) r = bad("invalid", "no passphrase is set"); else locked = true
+            } else if (args[0] !== lockPass) r = bad("wrong_passphrase", "wrong passphrase")
+            else if (method === "unlock") locked = false
+            else if (method === "lock_clear") { locked = false; hasLock = false; lockPass = "" }
+            if (r.ok === true) { r.locked = locked; r.has_lock = hasLock }
+        }
         else if (method === "boards_list") r.boards = boards
-        else if (method === "accounts_list") r.accounts = accounts
+        else if (method === "accounts_list") { if (locked) r = { ok: false, error: { code: "locked", message: "the app is locked, enter your passphrase first" } }; else r.accounts = accounts }
         else if (method === "outbox_list") r.entries = outbox
         else if (method === "drafts_list") r.drafts = drafts
         else if (method === "mutes_list") r.mutes = mutes

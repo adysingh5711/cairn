@@ -28,6 +28,7 @@ Item {
             Tokens.scheme = store.prefs.theme || "system"
             Tokens.reduceMotion = !!store.prefs.reduce_motion
         }
+        function onLockedChanged() { if (store.locked) help.close() }
     }
 
     Store { id: store; bridge: root.host; autoPoll: root.autoPoll }
@@ -68,6 +69,7 @@ Item {
         : null
 
     function go(p) {
+        if (store.locked) return
         closeSearch()
         if (p === page && stack.depth === 1) return
         store.openThread("")
@@ -112,22 +114,23 @@ Item {
     Component.onCompleted: forceActiveFocus()
     // "/" and Esc reach here only when no text field wanted the key. Esc closes the search first, then goes up a level.
     Keys.onPressed: function (e) {
+        if (store.locked) return
         if (e.text === "/" && !(e.modifiers & ~Qt.ShiftModifier)) { focusSearch(); e.accepted = true }
         else if (e.key === Qt.Key_Escape && !e.modifiers) { if (srch.active || header.bar.field.activeFocus) closeSearch(); else up(); e.accepted = true }
         else if (e.key === Qt.Key_Backspace && !e.modifiers) { if (!srch.active) up(); e.accepted = true }
     }
-    Shortcut { sequence: "Ctrl+K"; onActivated: root.focusSearch() }
+    Shortcut { sequence: "Ctrl+K"; enabled: !root.store.locked; onActivated: root.focusSearch() }
     Instantiator {
         model: 5
-        Shortcut { required property int index; sequence: "Ctrl+" + (index + 1); onActivated: root.go(root.rail[index].page) }
+        Shortcut { required property int index; enabled: !root.store.locked; sequence: "Ctrl+" + (index + 1); onActivated: root.go(root.rail[index].page) }
     }
 
     Rectangle { anchors.fill: parent; color: Tokens.t.page }
 
-    OnboardingPage { visible: root.onboarding; anchors.fill: parent; store: root.store; onDone: root.onboarding = false }
+    OnboardingPage { visible: root.onboarding && !store.locked; anchors.fill: parent; store: root.store; onDone: root.onboarding = false }
 
     RowLayout {
-        visible: !root.onboarding
+        visible: !root.onboarding && !store.locked
         anchors.fill: parent
         spacing: 0
         Rectangle {
@@ -254,6 +257,7 @@ Item {
         }
     }
     HelpDialog { id: help }
+    UnlockDialog { id: gate; objectName: "unlockGate"; visible: store.locked; anchors.fill: parent; store: root.store }
     Component { id: boardsC; BoardsPage { store: root.store; onOpened: function (id, name) { root.openBoard(id, name) } } }
     Component { id: boardC; BoardPage { store: root.store; onBack: root.up(); onOpened: function (id, title) { root.openThread(id, title) } } }
     Component { id: threadC; ThreadPage { store: root.store; onBack: root.up(); onEditUnsent: function (e) { root.go("outbox"); (stack.currentItem as OutboxPage).edit(e) } } }

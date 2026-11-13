@@ -17,6 +17,14 @@ Item {
     readonly property var themes: [{ id: "system", label: "Same as the system" }, { id: "light", label: "Light" }, { id: "dark", label: "Dark" }]
     property alias reduceBox: reduce
     property string error: ""
+    // Passphrase lock. The passphrases live only in the two fields and are cleared after each call. lockError is one plain sentence.
+    property string lockError: ""
+    property string repeatError: ""
+    property bool lockBusy: false
+    property bool removing: false
+    property alias newPass: np
+    property alias repeatPass: rp
+    property alias currentPass: cp
     readonly property var mutes: store.mutes
     focus: true
     Component.onCompleted: if (store.bridge) store.fetchNow("mutes")
@@ -28,6 +36,29 @@ Item {
             if (r && r.ok === true) store.fetchNow("mutes")
             else pg.error = F.errorText(r) || "Could not unmute this author."
         })
+    }
+
+    function lockReply(r) {
+        lockBusy = false
+        if (r && r.ok === true) { np.text = ""; rp.text = ""; cp.text = ""; removing = false; lockError = ""; store.setLock(r) }
+        else lockError = F.lockError(r)
+    }
+    function setLock() {
+        lockError = ""; repeatError = ""
+        if (np.text.length < 8) { lockError = "The passphrase needs at least 8 characters."; return }
+        if (np.text !== rp.text) { repeatError = "The two passphrases do not match."; return }
+        lockBusy = true
+        Core.lockSet(store.bridge, np.text, function (r) { pg.lockReply(r) })
+    }
+    function lockNow() {
+        lockError = ""
+        Core.lockNow(store.bridge, function (r) { pg.lockReply(r) })
+    }
+    function removeLock() {
+        lockError = ""
+        if (cp.text === "") { lockError = "Enter your passphrase to remove the lock."; return }
+        lockBusy = true
+        Core.lockClear(store.bridge, cp.text, function (r) { pg.lockReply(r) })
     }
 
     // One group: a hairline above, then rows with the label left and the control right.
@@ -122,6 +153,68 @@ Item {
                         FrameButton { objectName: "unmute:" + mu.modelData.key; text: "Unmute"; onClicked: pg.unmute(mu.modelData) }
                     }
                 }
+            }
+
+            Group {
+                title: "Passphrase lock"
+                Banner { visible: pg.lockError !== "" && pg.store.hasLock && !pg.removing; Layout.fillWidth: true; kind: "danger"; text: pg.lockError }
+                Line {
+                    visible: !pg.store.hasLock
+                    label: "Lock your keys"
+                    Note { text: "Off. Choose a passphrase to seal the keys stored on this device. You enter it each time Cairn starts." }
+                    FrameField {
+                        id: np
+                        objectName: "newPass"
+                        Layout.fillWidth: true; Layout.maximumWidth: 320
+                        label: "Passphrase (at least 8 characters)"
+                        echoMode: TextInput.Password
+                        maximumLength: 200
+                        error: pg.lockError !== "" && !pg.store.hasLock ? pg.lockError : ""
+                        onTextChanged: { pg.lockError = ""; pg.repeatError = "" }
+                        onAccepted: rp.forceActiveFocus()
+                    }
+                    FrameField {
+                        id: rp
+                        objectName: "repeatPass"
+                        Layout.fillWidth: true; Layout.maximumWidth: 320
+                        label: "Repeat the passphrase"
+                        echoMode: TextInput.Password
+                        maximumLength: 200
+                        error: pg.repeatError
+                        onTextChanged: pg.repeatError = ""
+                        onAccepted: pg.setLock()
+                    }
+                    FrameButton { objectName: "setLock"; text: pg.lockBusy ? "Locking" : "Set the passphrase"; kind: "primary"; enabled: np.text !== "" && !pg.lockBusy; onClicked: pg.setLock() }
+                    Note { text: "If you forget the passphrase, nobody can recover your keys. Export a backup first." }
+                }
+                Line {
+                    visible: pg.store.hasLock
+                    label: "Lock your keys"
+                    StatusChip { label: "Lock is on"; icon: "check"; hue: "ok" }
+                    RowLayout {
+                        spacing: Tokens.space.sm
+                        FrameButton { objectName: "lockNow"; text: "Lock now"; kind: "secondary"; onClicked: pg.lockNow() }
+                        FrameButton { objectName: "removeLock"; visible: !pg.removing; text: "Remove the lock"; kind: "ghost"; onClicked: { pg.lockError = ""; pg.removing = true; cp.forceActiveFocus() } }
+                    }
+                    FrameField {
+                        id: cp
+                        objectName: "currentPass"
+                        visible: pg.removing
+                        Layout.fillWidth: true; Layout.maximumWidth: 320
+                        label: "Your passphrase"
+                        echoMode: TextInput.Password
+                        maximumLength: 200
+                        error: pg.removing ? pg.lockError : ""
+                        onAccepted: pg.removeLock()
+                    }
+                    RowLayout {
+                        visible: pg.removing
+                        spacing: Tokens.space.sm
+                        FrameButton { objectName: "removeConfirm"; text: pg.lockBusy ? "Removing" : "Remove the lock"; kind: "primary"; enabled: cp.text !== "" && !pg.lockBusy; onClicked: pg.removeLock() }
+                        FrameButton { text: "Cancel"; kind: "ghost"; onClicked: { cp.text = ""; pg.lockError = ""; pg.removing = false } }
+                    }
+                }
+                Note { text: "The lock protects the keys stored on this device. It does not hide your network address." }
             }
 
             Group {

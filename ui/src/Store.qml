@@ -22,6 +22,9 @@ QtObject {
     // prefs_get: {theme, reduce_motion, last_modes, rail_collapsed}; null until fetched. mutes: mutes_list rows, fetched on first use (Settings).
     property var prefs: null
     property var mutes: null
+    // Passphrase lock, from `changes` and from the lock_* replies. While `locked`, the shell shows the unlock screen and holds no keys.
+    property bool locked: false
+    property bool hasLock: false
     // The open board and thread. Pages call openBoard / openThread; "" closes. *Error is a plain sentence or "".
     property string boardId: ""
     property var board: null
@@ -79,10 +82,20 @@ QtObject {
             if (g !== gen) return
             if (typeof r === "string" || !r || r.ok !== true) { fail(F.errorText(r) || "No answer from the core"); finish(); return }
             rev = String(r.rev)
+            setLock(r)
             if (Object.keys(stale).length === 0) { failures = 0; coreError = "" }
             plan(r.dirty || [])
             next(g)
         })
+    }
+    // r has `locked` and `has_lock` (a changes snapshot or a lock_* reply). Locking drops the accounts we hold; unlocking fetches them again.
+    function setLock(r) {
+        if (!r) return
+        var was = locked
+        if (r.locked !== undefined) locked = !!r.locked
+        if (r.has_lock !== undefined) hasLock = !!r.has_lock
+        if (locked && !was) accounts = null
+        else if (was && !locked && bridge) fetchNow("accounts")
     }
     function fail(text) { coreError = text; failures++ }
     function finish() { busy = false }
@@ -128,6 +141,8 @@ QtObject {
         var view = name === "board" || name === "thread"
         if (typeof r === "string" || !r) { stale[name] = true; fail(F.errorText(r) || "No answer from the core"); return }
         if (r.ok !== true) {
+            // Sealed keys are not a fault: the unlock screen explains it, and the data comes back after the unlock.
+            if (r.error && r.error.code === "locked") { setLock({ locked: true }); return }
             if (view) { setView(name, null, F.errorText(r)); return }
             stale[name] = true
             fail(F.errorText(r))

@@ -1,5 +1,5 @@
 // TEMPORARY, not shipped: the shell with the Boards and Board pages in every state, each tile its own Main on a FakeCore, for review.
-// Run by scripts/ui-shots.sh: qml PageGallery.qml -- dark|light <out.png> [pages|thread|outbox|onboarding|accounts|network|settings]  (the third argument picks the set of tiles)
+// Run by scripts/ui-shots.sh: qml PageGallery.qml -- dark|light <out.png> [pages|thread|outbox|onboarding|accounts|network|settings|lock]  (the third argument picks the set of tiles)
 pragma ComponentBehavior: Bound
 import QtQuick
 import "../src"
@@ -80,6 +80,11 @@ Window {
             { title: "Search: inside a board", kind: "searchBoard", w: 1432, h: 420 },
             { title: "Search: searching", kind: "searchWait", w: 704, h: 320 },
             { title: "Search: nothing found", kind: "searchNone", w: 704, h: 420 }],
+        lock: [
+            { title: "Unlock: wrong passphrase", kind: "lockGate", w: 1000, h: 520 },
+            { title: "Unlock, narrow", kind: "lockGate", w: 460, h: 520 },
+            { title: "Settings: passphrase lock off, fields filled", kind: "lockOff", w: 1000, h: 860 },
+            { title: "Settings: lock on, removing it (wrong passphrase)", kind: "lockOn", w: 1000, h: 860 }],
         settings: [
             { title: "Settings", kind: "set", w: 1432, h: 640 },
             { title: "Settings, narrow", kind: "set", w: 704, h: 640 }]
@@ -146,7 +151,17 @@ Window {
                             if (k === "netLoading") main.go("network")
                             return
                         }
+                        if (k === "lockGate") { core.hasLock = true; core.lockPass = "correct horse"; core.locked = true }
+                        if (k === "lockOn") { core.hasLock = true; core.lockPass = "correct horse" }
                         store.tick()
+                        if (k === "lockGate") { main.children.filter(function (c) { return c.objectName === "unlockGate" })[0].field.text = "battery staple"
+                            main.children.filter(function (c) { return c.objectName === "unlockGate" })[0].submit() }
+                        if (k === "lockOff" || k === "lockOn") {
+                            main.go("settings")
+                            var sp = main.stack.currentItem
+                            if (k === "lockOff") { sp.newPass.text = "correct horse"; sp.repeatPass.text = "correct hoarse"; sp.setLock() }
+                            else { sp.removing = true; sp.currentPass.text = "wrong wrong"; sp.removeLock() }
+                        }
                         if (k.indexOf("thread") === 0) {
                             main.openBoard("b1", "Rust help")
                             main.openThread("t1", "How do I rotate keys?")

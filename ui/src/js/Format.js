@@ -153,6 +153,15 @@ function errorText(r) {
     return e.message ? lead + ": " + e.message : lead
 }
 
+// A lock_set / lock_clear / unlock / lock_now failure in words.
+function lockError(r) {
+    var e = r && r.error ? r.error : {}
+    if (e.code === "wrong_passphrase") return "That passphrase is wrong. Try again."
+    if (e.code === "locked") return "Cairn is locked. Unlock it first."
+    if ((e.message || "").indexOf("at least") >= 0) return "The passphrase needs at least 8 characters."
+    return errorText(r) || "Something went wrong. Try again."
+}
+
 // Rotation policies (core names) in words: the chooser lists and the Accounts rows read from here.
 var policies = [
     { id: "per_board", label: "Every board", note: "You post under a different key in each board. Nobody can tell that two boards have the same writer." },
