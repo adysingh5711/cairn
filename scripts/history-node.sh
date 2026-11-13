@@ -8,6 +8,7 @@ NIX="${NIX:-nix}"; command -v "$NIX" >/dev/null 2>&1 || NIX=/nix/var/nix/profile
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="${CAIRN_HISTORY_DIR:-$HOME/.cairn-history-node}"
 . "$(dirname "$0")/lib-host.sh"
+[ -z "${CAIRN_TEE:-}" ] && { O="$(cd "$(dirname "$0")/.." && pwd)/docs/e2e"; mkdir -p "$O"; CAIRN_TEE=1 "$0" "$@" 2>&1 | tee "$O/$(basename "$0" .sh)-$(date +%F).out"; exit "${PIPESTATUS[0]}"; }
 command -v jq >/dev/null || { echo "jq missing" >&2; exit 2; }
 
 mkdir -p "$W/mods" "$W/home"

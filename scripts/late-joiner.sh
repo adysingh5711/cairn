@@ -12,6 +12,7 @@ TAG="late-$(date +%s)-$RANDOM"; N=3
 # A topic of its own: nobody subscribes to it, so Delivery's backfill and live path cannot deliver it. Only the Store can.
 TOPIC="/cairn/1/$TAG/proto"
 . "$(dirname "$0")/lib-host.sh"
+[ -z "${CAIRN_TEE:-}" ] && { O="$(cd "$(dirname "$0")/.." && pwd)/docs/e2e"; mkdir -p "$O"; CAIRN_TEE=1 "$0" "$@" 2>&1 | tee "$O/$(basename "$0" .sh)-$(date +%F).out"; exit "${PIPESTATUS[0]}"; }
 command -v jq >/dev/null || { echo "FAIL: jq missing" >&2; exit 2; }
 
 [ -d "$W" ] && chmod -R u+w "$W" && rm -rf "$W"

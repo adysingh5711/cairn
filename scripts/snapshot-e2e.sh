@@ -16,6 +16,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 W="${CAIRN_SNAP_DIR:-/tmp/cairn-snapshot-e2e}"
 RUNS="${RUNS:-3}"; HOLDER="${HOLDER:-1}"
 . "$(dirname "$0")/lib-host.sh"
+[ -z "${CAIRN_TEE:-}" ] && { O="$(cd "$(dirname "$0")/.." && pwd)/docs/e2e"; mkdir -p "$O"; CAIRN_TEE=1 "$0" "$@" 2>&1 | tee "$O/$(basename "$0" .sh)-$(date +%F).out"; exit "${PIPESTATUS[0]}"; }
 command -v jq >/dev/null || { echo "FAIL: jq missing" >&2; exit 2; }
 UID_MODE='{"mode":"uid","name":"","show_uid":false}'
 

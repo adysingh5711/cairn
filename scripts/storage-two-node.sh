@@ -16,6 +16,7 @@ W="${CAIRN_STORAGE_DIR:-/tmp/cairn-storage-two-node}"
 TEXT="storage-two-node-$(date +%s)-$RANDOM"
 WANT="$(printf %s "$TEXT" | shasum -a 256 | cut -d' ' -f1)"
 . "$(dirname "$0")/lib-host.sh"
+[ -z "${CAIRN_TEE:-}" ] && { O="$(cd "$(dirname "$0")/.." && pwd)/docs/e2e"; mkdir -p "$O"; CAIRN_TEE=1 "$0" "$@" 2>&1 | tee "$O/$(basename "$0" .sh)-$(date +%F).out"; exit "${PIPESTATUS[0]}"; }
 command -v jq >/dev/null || { echo "FAIL: jq missing" >&2; exit 2; }
 
 [ -d "$W" ] && chmod -R u+w "$W" && rm -rf "$W"
