@@ -53,6 +53,8 @@ A post is Queued, then Sending, then Sent or Failed. A post that gets no answer 
 
 Each post needs proof of work: 18 bits for a post, 21 for an anonymous post, 23 for a new board and 14 for an edit (`pow.rs`). You can send a burst of 3 posts, then one every 5 seconds, at most 20 in 10 minutes. All your sends together stay under 60 in 10 minutes. Messages that peers ask you to send have their own limit of 40 in 10 minutes. Digest and Have messages from peers are rate limited before Cairn does any work for them. The limits are in `logic/src/budget.rs`, with tests.
 
+The threat model, with a named test for each limit, is in [docs/security.md](docs/security.md).
+
 ## Install
 
 ### From the module catalog
