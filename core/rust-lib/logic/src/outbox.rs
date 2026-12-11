@@ -26,6 +26,9 @@ use std::path::{Path, PathBuf};
 /// Wait before automatic attempt 2, 3, 4, 5, 6 (the last value repeats). Each gets +-20% jitter.
 pub const BACKOFF_MS: [u64; 5] = [10_000, 30_000, 120_000, 600_000, 1_800_000];
 pub const JITTER_PCT: u64 = 20;
+/// Wait after Delivery 0.4 refused a send it could not take (not connected, rate limited, busy).
+// ponytail: fixed gap, no growth: a refused call is local and cheap. Add backoff if it ever costs.
+pub const BUSY_RETRY_MS: u64 = 30_000;
 /// Sends tried by the app alone. After the last failure the entry waits for the user's Retry.
 pub const MAX_ATTEMPTS: u32 = 6;
 /// `Sending` with no final event this long goes back to `Queued` and is sent again (same bytes, same
@@ -53,6 +56,11 @@ pub enum SendError {
     Retry(String),
     /// Delivery answered no: resending the same bytes won't change that.
     Refused(String),
+    /// Delivery 0.4 turned the send away for now (NotConnected, RateLimited, no shard, 50 in flight):
+    /// nothing went out and no event follows. Keep the entry and ask again later, with no try used up.
+    Busy(String),
+    /// It went out but the network did not confirm (NotStored): shown as failed, the user decides.
+    Failed(String),
 }
 
 impl SendError {
@@ -328,7 +336,7 @@ impl Outbox {
             match send(&key, &bytes) {
                 Ok(()) => {}
                 Err(err) => {
-                    let stop = matches!(err, SendError::Retry(_));
+                    let stop = matches!(err, SendError::Retry(_) | SendError::Busy(_));
                     last = Some(self.fail(i, err, now, r));
                     if stop {
                         break;
@@ -353,6 +361,11 @@ impl Outbox {
         let e = &mut self.entries[i];
         let (reason, retry_at, refused) = match err {
             SendError::Refused(m) => (m, None, true),
+            SendError::Failed(m) => (m, None, false),
+            SendError::Busy(m) => {
+                e.attempts = e.attempts.saturating_sub(1); // never went out: not a try
+                (m, Some(now + jitter(BUSY_RETRY_MS, JITTER_PCT, r)), false)
+            }
             SendError::Retry(m) if e.attempts >= MAX_ATTEMPTS => (m, None, false),
             SendError::Retry(m) => {
                 let base = BACKOFF_MS[(e.attempts.max(1) as usize - 1).min(BACKOFF_MS.len() - 1)];
@@ -378,8 +391,8 @@ impl Outbox {
         Ok(())
     }
 
-    /// Our own event came back from the network (live or from the Store): it is out, whatever
-    /// Delivery's send events said. Returns the key of the entry that this made `Sent`.
+    /// Our own event showed up (from the Store, or replayed by a peer; Delivery 0.4 never echoes our
+    /// own publish): it is out, whatever Delivery's send events said. Returns the key of the entry that this made `Sent`.
     pub fn seen(&mut self, id: &Id, now: u64) -> Option<String> {
         let key = self.entries.iter().find(|e| e.id.as_ref() == Some(id) && matches!(e.state, State::Sending { .. } | State::Queued))?.key.clone();
         self.sent(&key, now).ok().map(|()| key)
@@ -727,6 +740,50 @@ mod tests {
             Ok(())
         });
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_busy_refusal_waits_and_retries_for_ever_without_using_attempts() {
+        let (mut ob, _) = queued();
+        let mut now = 0;
+        for _ in 0..MAX_ATTEMPTS + 3 {
+            ob.tick(now);
+            ob.drain(now, 5, yes, |_, _| Err(SendError::Busy("NotConnected".into())));
+            match ob.entry("a").unwrap().state {
+                State::Failed { retry_at: Some(t), refused: false, .. } => now = t,
+                ref s => panic!("{s:?}"),
+            }
+            assert_eq!(ob.entry("a").unwrap().attempts, 0, "it never went out");
+        }
+        // the link comes back: it goes out and counts as a try
+        ob.tick(now);
+        ob.drain(now, 5, yes, |_, _| Ok(()));
+        assert_eq!(ob.entry("a").unwrap().state, State::Sending { since: now });
+        assert_eq!(ob.entry("a").unwrap().attempts, 1);
+    }
+
+    #[test]
+    fn a_busy_refusal_holds_back_the_queue_and_failed_waits_for_the_user() {
+        let mut ob = Outbox::default();
+        for k in ["a", "b"] {
+            ob.set_draft(k, "", k, "", 0).unwrap();
+            ob.submit(k, 0).unwrap();
+            ob.mined(k, &ev(k)).unwrap();
+        }
+        let mut order = vec![];
+        ob.drain(0, 0, yes, |k, _| {
+            order.push(k.to_string());
+            Err(SendError::Busy("RateLimited".into()))
+        });
+        assert_eq!(order, ["a"], "b waits behind a");
+        // a final failure (NotStored) is not scheduled: only the user's Retry moves it
+        let (mut ob, _) = queued();
+        ob.drain(0, 0, yes, |_, _| Ok(()));
+        ob.failed("a", SendError::Failed("NotStored".into()), 1, 0).unwrap();
+        assert!(matches!(ob.entry("a").unwrap().state, State::Failed { retry_at: None, refused: false, .. }));
+        ob.tick(u64::MAX / 2);
+        assert!(matches!(ob.entry("a").unwrap().state, State::Failed { .. }));
+        ob.retry("a").unwrap();
     }
 
     #[test]

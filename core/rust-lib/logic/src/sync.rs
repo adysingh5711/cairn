@@ -104,13 +104,20 @@ pub fn missing_for<'a>(events: impl Iterator<Item = &'a Event>, day_: u32, their
     v
 }
 
-/// A failed send: Delivery saying the message itself is bad is `Refused`; everything else
-/// (timeout, no node, no peers) is `Retry`.
+/// A failed send. Delivery 0.4 ends its error text with a kind in parentheses. The message itself
+/// being bad is `Refused`; a send turned away for now (not connected, rate limited, shard, queue full)
+/// is `Busy`; `NotStored` is `Failed` (out, but no store node confirmed it); everything else
+/// (`NotPropagated`, timeout, no node, no peers) is `Retry`.
 #[must_use]
 pub fn classify_send_error(e: &str) -> SendError {
     let l = e.to_lowercase();
-    if ["invalid", "too large", "too big", "malformed"].iter().any(|k| l.contains(k)) {
+    let has = |ks: &[&str]| ks.iter().any(|k| l.contains(k));
+    if has(&["invalid", "too large", "too big", "toolarge", "toobig", "malformed"]) {
         SendError::Refused(e.into())
+    } else if has(&["notstored"]) {
+        SendError::Failed(e.into())
+    } else if has(&["notconnected", "not connected", "ratelimit", "rate limit", "noshard", "no shard", "in flight", "inflight", "queue full"]) {
+        SendError::Busy(e.into())
     } else {
         SendError::Retry(e.into())
     }
@@ -180,5 +187,12 @@ mod tests {
         assert!(matches!(classify_send_error("send: invalid payload"), SendError::Refused(_)));
         assert!(matches!(classify_send_error("send: timed out"), SendError::Retry(_)));
         assert!(matches!(classify_send_error("no peers"), SendError::Retry(_)));
+        // Delivery 0.4 ends its error text with the kind in parentheses
+        assert!(matches!(classify_send_error("send: no peer reachable (NotConnected)"), SendError::Busy(_)));
+        assert!(matches!(classify_send_error("send: rln budget spent (RateLimited)"), SendError::Busy(_)));
+        assert!(matches!(classify_send_error("send: 50 sends in flight"), SendError::Busy(_)));
+        assert!(matches!(classify_send_error("no peer took it (NotPropagated)"), SendError::Retry(_)));
+        assert!(matches!(classify_send_error("no store node confirmed it (NotStored)"), SendError::Failed(_)));
+        assert!(matches!(classify_send_error("send: message too large (MessageTooLarge)"), SendError::Refused(_)));
     }
 }
