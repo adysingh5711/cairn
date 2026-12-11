@@ -1,26 +1,31 @@
 build: cairn_core and delivery_module
 warning: Git tree '/Users/aditya/Dev/Hackathons/forum-app-logos' has uncommitted changes
+these 2 derivations will be built:
+  /nix/store/233vizhwrp06mpz1kfv9l747494y5lj9-logos-cairn_core-module-lib-lgx-0.0.1.drv
+  /nix/store/qp5r6yk4rqp5a4xpizr2fi5m31mhcxmq-logos-cairn_core-module-lib-install.drv
+building '/nix/store/233vizhwrp06mpz1kfv9l747494y5lj9-logos-cairn_core-module-lib-lgx-0.0.1.drv'...
+building '/nix/store/qp5r6yk4rqp5a4xpizr2fi5m31mhcxmq-logos-cairn_core-module-lib-install.drv'...
 == A up, creates a board and a thread
   node a Ready in 7 s
 PASS  A board is sent
 PASS  A thread is sent
-  board 0000005dc3dd20d7e1dbbaf4c8eb534a9eb0e16b6b7a9949f988369103e5e60c thread 000026dc0cf03ac23e742525f3266c076681e8edef0031ba592637fc74cf404c
-  A network: {"link":"Ready","topics":3,"counters":{"sent":4,"received":0}}
+  board 0000008ededcfe3bcaa405ef6f8f819c4a60f7ab683652fc4c2ee1b6be3263e2 thread 00000f8be84df158b81c1c1f1135c69a99faf36d8386c222c49942836f635190
+  A network: {"link":"Ready","topics":7,"counters":{"sent":10,"received":17}}
 == B starts later and catches up
-  node b Ready in 6 s
+  node b Ready in 7 s
 PASS  2a B sees the board (directory catch-up)
 PASS  2b B sees the thread (board catch-up)
-  B network: {"topics":3,"counters":{"received":2,"received_store":2}}
+  B network: {"topics":7,"counters":{"received":9,"received_store":9}}
 == B replies, A sees it
 PASS  3a B reply is sent
 PASS  3b A sees the reply
 == A offline: restart A's host and do not start its link, then post
 PASS  4a the post waits in the outbox as queued
-PASS  4b it is still queued after 5 s, with an id (000023fc32749f84e762c4d0e833ceaacd88ca9a401d44e73c080a4b021ccbf0)
+PASS  4b it is still queued after 5 s, with an id (0000246c7d59a4f9ff8571f83619009b2010bfb1da18158e7edb47af752ebf40)
 == A comes back
-  node a Ready in 7 s
+  node a Ready in 6 s
 PASS  5a the post is delivered (state sent)
 PASS  5b the id is unchanged
 PASS  5c B sees it with the same id
-  A network: {"link":"Ready","outbox_pending":0,"last_seen":1797001567106,"counters":{"deferred":0,"dropped":{"bad_pow":0,"bad_sig":0,"board":0,"full":0,"global":0,"intake":0,"key":0,"malformed":0,"wrong_topic":0},"received":0,"received_store":0,"sent":3,"suppressed":0}}
+  A network: {"link":"Ready","outbox_pending":0,"last_seen":1797005578826,"counters":{"deferred":0,"dropped":{"bad_pow":0,"bad_sig":0,"board":0,"full":0,"global":0,"intake":0,"key":0,"malformed":0,"wrong_topic":0},"received":0,"received_store":0,"sent":7,"suppressed":0}}
 PASS
