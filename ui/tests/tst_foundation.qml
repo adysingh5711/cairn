@@ -53,4 +53,35 @@ TestCase {
         compare(F.errorText({ ok: false, error: { code: "invalid", message: "title empty" } }), "Check what you typed: title empty")
         compare(F.errorText({ ok: true }), "")
     }
+    // aliasProblem and esc, pinned before the regexes came out.
+    function test_alias_problem() {
+        var anon = "That name reads as Anonymous. Pick another.", key = "That name looks like a key. Pick another."
+        compare(F.aliasProblem("anonymous"), anon); compare(F.aliasProblem("AnOnYmOuS"), anon)
+        compare(F.aliasProblem(" a.n-o n_y m o u s! "), anon)
+        compare(F.aliasProblem("Moss"), ""); compare(F.aliasProblem("anonymously"), "")
+        compare(F.aliasProblem(""), ""); compare(F.aliasProblem(null), ""); compare(F.aliasProblem(undefined), "")
+        compare(F.aliasProblem("deadbeef"), key); compare(F.aliasProblem("DEAD-BEEF"), key)   // 8 hex, mixed case, punctuation
+        compare(F.aliasProblem("DeAdBeEf01"), key); compare(F.aliasProblem("0123456789"), key)
+        compare(F.aliasProblem("deadbee"), ""); compare(F.aliasProblem("DEADBEE"), "")        // 7 hex
+        compare(F.aliasProblem("deadbeeg"), ""); compare(F.aliasProblem("Moss1234abcd"), "") // not all hex
+        compare(F.aliasProblem("dead\u00e9beef"), "")                                         // accent is kept, so not all hex
+        compare(F.aliasProblem("anon\u00e9ymous"), "")                                        // accents and CJK are kept, so no look-alike
+        compare(F.aliasProblem("\u533f\u540d"), "")
+        compare(F.aliasProblem("anonymous\u{1F600}"), "")                                     // astral stays (surrogates are in the kept range)
+        compare(F.aliasProblem("\u{1F600}deadbeef"), "")
+        compare(F.aliasProblem("\u202Eanonymous"), "")                                        // bidi controls are kept by the filter (the core strips them first)
+        compare(F.aliasProblem("dead\u200Fbeef"), "")
+        compare(F.aliasProblem("dead\u0000beef"), key)                                        // C0 controls are stripped
+        compare(F.aliasProblem("anony\nmous\t"), anon)
+        compare(F.aliasProblem("\u00d7deadbeef"), "")                                         // U+00D7 is inside c0..ffff
+        compare(F.aliasProblem("\u00bfdeadbeef"), key)                                        // U+00BF is below c0, stripped
+        compare(F.aliasProblem("\uff21\uff2e"), "")                                          // fullwidth letters are kept, not folded
+    }
+    function test_esc() {
+        compare(F.highlight("a & b", [], ""), "a &amp; b")
+        compare(F.highlight("<b>&lt;</b>", [], ""), "&lt;b&gt;&amp;lt;&lt;/b&gt;")
+        compare(F.highlight("&&<<>>", [], ""), "&amp;&amp;&lt;&lt;&gt;&gt;")
+        compare(F.highlight("x<y&z>w", [[2, 5]], ""), "x&lt;<b>y&amp;z</b>&gt;w")
+        compare(F.highlight("plain \u00e9 \u533f \u{1F600}", [], ""), "plain \u00e9 \u533f \u{1F600}")
+    }
 }
