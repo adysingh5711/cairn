@@ -1,0 +1,16 @@
+build: cairn_core and delivery_module
+== A up, creates a board and a thread
+  node a Ready in 7 s
+PASS  A board is sent
+PASS  A thread is sent
+  board 000001bc92c8a9468863534784ee499adabf563ca5639a8051d5c48ea740bd10 thread 00003fcc04f2a4ed9455801a88d5b7bf5b9040b549f333fc77808c1465f2f2d7
+== B up, sees the thread, replies, A sees the reply (the exchange)
+  node b Ready in 7 s
+PASS  1a B sees the thread
+PASS  1b B reply is sent
+PASS  1c A sees the reply
+== B stops. A sends 3 replies, then A stops
+PASS  2.1 A reply 1 is sent
+FAIL  2.2 A reply 2 is sent
+FAIL  2.3 A reply 3 is sent
+FAIL: A could not send, so the offline test does not start
