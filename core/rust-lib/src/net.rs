@@ -33,6 +33,8 @@ const CATCHUP_MARGIN_MS: u64 = 10 * 60 * 1000;
 const STORE_RETRY_MS: u64 = 60_000;
 const SUBSCRIBE_RETRY_MS: u64 = 10_000;
 const SEEN_SAVE_MS: u64 = 30_000;
+/// Sends awaiting a final Delivery event.
+const ROUTES_MAX: usize = 1024;
 const LAST_SEEN: &str = "last_seen.json";
 /// The snapshot refs, so a restart keeps the verified ones and their failure counts.
 const REFS_FILE: &str = "snapshot_refs.json";
@@ -206,7 +208,7 @@ pub struct Net {
     sub_retry: u64,
     boards: BTreeSet<Id>,
     scanned: usize,
-    /// Delivery request id -> outbox key.
+    /// Delivery message hash -> outbox key.
     routes: HashMap<String, String>,
     /// Anonymous posts wait (jitter) until this time.
     anon_at: HashMap<String, u64>,
@@ -389,12 +391,24 @@ impl Forum {
         self.net_snapshots(link, now);
         // 3. send results
         for (id, st) in link.take_outcomes() {
-            let Some(key) = self.net.routes.remove(&id) else { continue };
-            let _ = match st {
-                SendState::Propagated | SendState::Sent => self.ob.sent(&key, now),
-                SendState::Error(e) => self.ob.failed(&key, sync::classify_send_error(&e), now, rand()),
-                SendState::Queued => Ok(()),
-            };
+            // Delivery 0.4 keys its events by message hash. Propagated is as good as sent (relay-only
+            // networks never get messageSent), but the route stays: a NotStored may still follow.
+            let Some(key) = self.net.routes.get(&id).cloned() else { continue };
+            match st {
+                SendState::Propagated => drop(self.ob.sent(&key, now)),
+                SendState::Sent => {
+                    self.net.routes.remove(&id);
+                    let _ = self.ob.sent(&key, now);
+                }
+                SendState::Error(e) => {
+                    self.net.routes.remove(&id);
+                    // An entry already Sent did reach peers: it stays Sent, and the Network page says why.
+                    if self.ob.failed(&key, sync::classify_send_error(&e), now, rand()).is_err() {
+                        self.net.send_err = Some(e);
+                    }
+                }
+                SendState::Queued => {}
+            }
             self.net.anon_at.remove(&key);
         }
         // 4. drain the outbox
@@ -494,12 +508,19 @@ impl Forum {
                 let topic = sync::topic_for(&ev);
                 let id = link.send(&topic, &w).map_err(|e| sync::classify_send_error(&e))?;
                 topics.push(topic);
+                // ponytail: a Propagated with no Sent or Error after it leaves its route here (relay-only
+                // networks: every post). The cap clears them all; an entry then times out and is sent again.
+                if routes.len() >= ROUTES_MAX {
+                    routes.clear();
+                }
                 routes.insert(id, key.into());
                 Ok(())
             },
         );
         if last.is_some() {
             self.net.send_err = last;
+        } else if !topics.is_empty() {
+            self.net.send_err = None; // Delivery took a send: an earlier refusal is over
         }
         for t in topics {
             let b = self.net.bucket(&t);
@@ -534,7 +555,7 @@ impl Forum {
             return self.net.bad.wrong_topic += 1;
         }
         if self.replica.get(&ev.id).is_some() {
-            // Our own post came back from the network: it is out, even if Delivery's send events were lost.
+            // Our own post showed up (Store, or a peer replaying it; Delivery 0.4 never echoes our own publish): it is out.
             if let Some(key) = self.ob.seen(&ev.id, now) {
                 self.net.anon_at.remove(&key);
             }
@@ -909,7 +930,9 @@ mod tests {
     use crate::CairnCoreModule;
     use std::sync::{Arc, Mutex};
 
-    /// An in-memory Delivery: every node subscribed to a topic gets what is sent on it (the sender too).
+    /// An in-memory Delivery 0.4: every node subscribed to a topic gets what is sent on it, except the
+    /// sender (a node no longer receives its own publish). `send` refuses with `refuse` while it is set,
+    /// and answers with the events in `next_events` (one per send, then `Sent`).
     #[derive(Default)]
     struct Bus {
         inbox: Vec<Vec<Msg>>,
@@ -920,6 +943,10 @@ mod tests {
         deaf: Vec<bool>,
         /// Delivery's send events (messagePropagated, messageSent) are lost, as during a re-arm.
         mute: bool,
+        /// `send` fails with this text and emits no event, as a refused send does.
+        refuse: Option<String>,
+        /// The events of the next sends, in order. With none left a send is answered by `Sent`.
+        next_events: Vec<Vec<SendState>>,
         /// The Store keeps these.
         log: Vec<(String, Vec<u8>)>,
         next: u64,
@@ -959,6 +986,9 @@ mod tests {
             if !b.up[self.0] {
                 return Err("offline".into());
             }
+            if let Some(e) = b.refuse.clone() {
+                return Err(e);
+            }
             b.next += 1;
             let id = format!("r{}", b.next);
             b.log.push((topic.into(), bytes.to_vec()));
@@ -966,13 +996,14 @@ mod tests {
                 b.sent.push((self.0, topic.into(), w));
             }
             for n in 0..b.inbox.len() {
-                if b.subs[n].contains(topic) && b.up[n] && !b.deaf[n] {
+                if n != self.0 && b.subs[n].contains(topic) && b.up[n] && !b.deaf[n] {
                     let m = Msg { hash: format!("{id}-{n}"), topic: topic.into(), payload: bytes.to_vec(), source: "live".into(), ts: 0 };
                     b.inbox[n].push(m);
                 }
             }
             if !b.mute {
-                b.outc[self.0].push((id.clone(), SendState::Sent));
+                let evs = if b.next_events.is_empty() { vec![SendState::Sent] } else { b.next_events.remove(0) };
+                b.outc[self.0].extend(evs.into_iter().map(|e| (id.clone(), e)));
             }
             Ok(id)
         }
@@ -1098,33 +1129,103 @@ mod tests {
         assert!(b.outbox().iter().all(|e| e["state"] == "sent"));
     }
 
-    /// The real-run bug: Delivery's send events are lost, the post is out all the same.
+    /// Delivery's send events are lost (the SDK drops them while it re-arms). Delivery 0.4 does not echo our
+    /// own publish, so nothing confirms the post: it is sent again with the same id, then Failed with Retry.
     #[test]
-    fn a_post_whose_send_events_are_lost_turns_sent_when_it_comes_back() {
+    fn a_post_whose_send_events_are_lost_is_sent_again_then_waits_for_retry() {
         let bus = Arc::new(Mutex::new(Bus::default()));
         let (mut a, mut b) = (node(&bus, "mute-a"), node(&bus, "mute-b"));
         let mut t = start_time();
-        bus.lock().unwrap().mute = true;
         let (acct, board) = account_board(&mut a);
-        run(&mut [&mut a, &mut b], &mut t, 3);
-        // the board came back on our own directory subscription: sent, no resend
-        assert!(a.outbox().iter().all(|e| e["state"] == "sent"), "{:?}", a.outbox());
-        // deaf too: nothing confirms the thread, so it is sent again with the same id, then Failed
+        run(&mut [&mut a, &mut b], &mut t, 6); // the Store catch-up of the board is done
+        // no events, and nothing replays our events to us either
+        bus.lock().unwrap().mute = true;
         bus.lock().unwrap().deaf[0] = true;
+        let before = events_sent(&bus, 0);
         j(a.c.thread_create(acct, board.clone(), "Quiet".into(), "no answer".into(), who("uid", "", false), String::new()));
         settle(&mut a.c);
         run(&mut [&mut a, &mut b], &mut t, 2);
         assert_eq!(a.outbox().last().unwrap()["state"], "sending");
         run(&mut [&mut a, &mut b], &mut t, 6 * 31);
-        assert_eq!(events_sent(&bus, 0), 1 + outbox::MAX_ATTEMPTS as usize);
-        assert_eq!(a.outbox().last().unwrap()["state"], "failed");
+        assert_eq!(a.outbox().last().unwrap()["state"], "failed", "{:?}", a.outbox());
+        assert_eq!(events_sent(&bus, 0) - before, outbox::MAX_ATTEMPTS as usize);
         assert_eq!(b.threads(&board), 1, "B has it once");
-        // Retry, and this time it comes back: sent
+        // Retry, and this time the events arrive: sent
+        bus.lock().unwrap().mute = false;
         bus.lock().unwrap().deaf[0] = false;
         let key = a.outbox().last().unwrap()["key"].as_str().unwrap().to_string();
         j(a.c.outbox_retry(key));
-        run(&mut [&mut a, &mut b], &mut t, 2);
+        run(&mut [&mut a, &mut b], &mut t, 4);
         assert_eq!(a.outbox().last().unwrap()["state"], "sent");
+    }
+
+    /// Delivery 0.4 refuses a send it cannot take: no event, no retry of its own. The entry stays in the
+    /// outbox, shown as failed with a timer, tries nothing up, and goes out once the link takes it.
+    #[test]
+    fn a_refused_send_stays_pending_and_goes_out_when_delivery_takes_it() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let (mut a, mut b) = (node(&bus, "busy-a"), node(&bus, "busy-b"));
+        let mut t = start_time();
+        let (acct, board) = account_board(&mut a);
+        run(&mut [&mut a, &mut b], &mut t, 6);
+        bus.lock().unwrap().refuse = Some("send: no peer reachable (NotConnected)".into());
+        let before = events_sent(&bus, 0);
+        j(a.c.thread_create(acct, board.clone(), "Waits".into(), "not connected yet".into(), who("uid", "", false), String::new()));
+        settle(&mut a.c);
+        // far past the 6 tries a Retry would get
+        run(&mut [&mut a, &mut b], &mut t, 20 * 31);
+        let e = a.outbox();
+        let last = e.last().unwrap();
+        assert_eq!(last["state"], "failed", "{last:?}");
+        assert!(last["retry_at"].as_u64().is_some(), "a timer, not 'press Retry': {last:?}");
+        assert!(last["error"].as_str().unwrap().contains("NotConnected"));
+        assert_eq!(last["attempts"], 0);
+        assert_eq!(events_sent(&bus, 0), before);
+        assert_eq!(b.threads(&board), 0);
+        assert_eq!(a.status()["outbox_pending"], 1);
+        bus.lock().unwrap().refuse = None;
+        run(&mut [&mut a, &mut b], &mut t, 40);
+        assert_eq!(a.outbox().last().unwrap()["state"], "sent");
+        assert_eq!(b.threads(&board), 1);
+        assert!(a.status()["net_error"].is_null(), "{:?}", a.status()["net_error"]);
+    }
+
+    #[test]
+    fn not_propagated_is_retried_and_not_stored_is_a_failure_for_the_user() {
+        let bus = Arc::new(Mutex::new(Bus::default()));
+        let (mut a, mut b) = (node(&bus, "kind-a"), node(&bus, "kind-b"));
+        let mut t = start_time();
+        let (acct, board) = account_board(&mut a);
+        run(&mut [&mut a, &mut b], &mut t, 6);
+        let err = |k: &str| SendState::Error(format!("no luck ({k})"));
+        // NotPropagated: waits, then goes out again and is sent
+        bus.lock().unwrap().next_events = vec![vec![err("NotPropagated")]];
+        j(a.c.thread_create(acct.clone(), board.clone(), "One".into(), "retry me".into(), who("uid", "", false), String::new()));
+        settle(&mut a.c);
+        run(&mut [&mut a, &mut b], &mut t, 3);
+        let e = a.outbox().last().unwrap().clone();
+        assert_eq!(e["state"], "failed");
+        assert!(e["retry_at"].as_u64().is_some() && e["refused"] == false, "{e:?}");
+        run(&mut [&mut a, &mut b], &mut t, 20);
+        assert_eq!(a.outbox().last().unwrap()["state"], "sent");
+        // NotStored before any propagation: failed, nothing scheduled, the user's Retry sends it again
+        bus.lock().unwrap().next_events = vec![vec![err("NotStored")]];
+        j(a.c.thread_create(acct.clone(), board.clone(), "Two".into(), "not stored".into(), who("uid", "", false), String::new()));
+        settle(&mut a.c);
+        run(&mut [&mut a, &mut b], &mut t, 200);
+        let e = a.outbox().last().unwrap().clone();
+        assert_eq!((&e["state"], &e["refused"]), (&json!("failed"), &json!(false)));
+        assert!(e["retry_at"].is_null() && e["error"].as_str().unwrap().contains("NotStored"), "{e:?}");
+        j(a.c.outbox_retry(e["key"].as_str().unwrap().to_string()));
+        run(&mut [&mut a, &mut b], &mut t, 4);
+        assert_eq!(a.outbox().last().unwrap()["state"], "sent");
+        // NotStored after the message propagated: it stays Sent (it did reach peers), the Network page says why
+        bus.lock().unwrap().next_events = vec![vec![SendState::Propagated, err("NotStored")]];
+        j(a.c.thread_create(acct, board, "Three".into(), "late".into(), who("uid", "", false), String::new()));
+        settle(&mut a.c);
+        run(&mut [&mut a, &mut b], &mut t, 4);
+        assert_eq!(a.outbox().last().unwrap()["state"], "sent");
+        assert!(a.status()["net_error"].as_str().unwrap().contains("NotStored"), "{:?}", a.status()["net_error"]);
     }
 
     #[test]

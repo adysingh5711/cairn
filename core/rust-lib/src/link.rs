@@ -253,8 +253,8 @@ mod io {
                 ts: m.timestamp,
             });
         })?;
-        // TODO(slice2): Delivery 0.4 has no messageQueued, no own-message echo, and send() refuses instead of
-        // queueing (NotConnected, RateLimited, ...). Rework the outbox/retry on the refusal and on messageError's kind.
+        // Delivery 0.4: events are keyed by message hash, there is no messageQueued, and a refused send()
+        // gets no event at all (the outbox retries those itself, see `net.rs`).
         listen(modules().delivery_module.on_message_propagated(), D::decode_message_propagated, |m| {
             shared().send_event(&m.message_hash, SendState::Propagated)
         })?;
@@ -262,7 +262,10 @@ mod io {
             shared().send_event(&m.message_hash, SendState::Sent)
         })?;
         listen(modules().delivery_module.on_message_error(), D::decode_message_error, |m| {
-            shared().send_event(&m.message_hash, SendState::Error(m.error))
+            // The kind (NotPropagated, NotStored) rides in the text, as it does on a refused send:
+            // `sync::classify_send_error` reads both.
+            let e = if m.error.contains(&m.kind) { m.error } else { format!("{} ({})", m.error, m.kind) };
+            shared().send_event(&m.message_hash, SendState::Error(e))
         })?;
         LISTENING.store(true, Ordering::Relaxed);
         Ok(())

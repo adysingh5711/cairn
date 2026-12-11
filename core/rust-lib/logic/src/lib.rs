@@ -144,7 +144,7 @@ pub struct State {
     link_error: Option<String>,
     send_error: Option<String>,
     connection: Option<String>,
-    /// Our sends by request id. Events of other modules' sends are ignored.
+    /// Our sends by message hash. Events of other modules' sends are ignored.
     sends: Vec<(String, SendState)>,
     inbox: VecDeque<Msg>,
     seen: HashSet<String>,
@@ -267,7 +267,7 @@ impl State {
         Ok(())
     }
 
-    /// Start tracking a send by the request id Delivery returned.
+    /// Start tracking a send by the message hash Delivery returned. `Queued` means accepted, no event yet.
     pub fn track_send(&mut self, id: &str) {
         if self.sends.len() >= SENDS_MAX {
             self.sends.remove(0);
@@ -275,7 +275,7 @@ impl State {
         self.sends.push((id.into(), SendState::Queued));
     }
 
-    /// Route messageQueued, messagePropagated, messageSent and messageError by request id.
+    /// Route messagePropagated, messageSent and messageError by message hash.
     /// An id we did not track is ignored. A state never moves back.
     pub fn send_event(&mut self, id: &str, s: SendState) {
         if let SendState::Error(e) = &s {
