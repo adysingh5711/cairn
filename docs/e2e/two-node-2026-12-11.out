@@ -1,0 +1,9 @@
+build: cairn_core and delivery_module
+node a Ready in 7 s
+node b Ready in 7 s
+A send_test: {"ok":true,"request_id":"0x4bd6b591ff3ea464585b772c8d09b3f2240f3c75200e2bc519aa80b13e5c06d3"}
+B received "two-node-1797001671-2955" after 66 s
+PASS
+A data dir after restart:
+delivery_module/ba65b2bbc003/data/messaging.db
+node a Ready in 7 s
