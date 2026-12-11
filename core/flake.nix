@@ -8,16 +8,16 @@
   };
 
   inputs = {
-    logos-module-builder.url = "github:logos-co/logos-module-builder/0.3.3";
+    logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
     # Input name must equal the dependency name. follows = one builder everywhere (basecamp#150).
     # Only the typed client wrapper is generated from this. Basecamp installs its .lgx on its own.
     delivery_module = {
-      url = "github:logos-co/logos-delivery-module/v0.3.3";
+      url = "github:logos-co/logos-delivery-module/v0.4.1";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
-    # Late-joiner snapshots. Same rule: the typed wrapper is built from this, Basecamp bundles the module (3.0.2).
+    # Late-joiner snapshots. Same rule: the typed wrapper is built from this, Basecamp bundles the module (3.1.0).
     storage_module = {
-      url = "github:logos-co/logos-storage-module/v3.0.2";
+      url = "github:logos-co/logos-storage-module/v3.1.0";
       inputs.logos-module-builder.follows = "logos-module-builder";
     };
   };

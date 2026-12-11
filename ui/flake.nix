@@ -7,7 +7,7 @@
   };
 
   inputs = {
-    logos-module-builder.url = "github:logos-co/logos-module-builder/0.3.3";
+    logos-module-builder.url = "github:logos-co/logos-module-builder/0.4.0";
     # Input name must equal the dependency name. follows = one builder everywhere (basecamp#150).
     cairn_core = {
       url = "path:../core";
