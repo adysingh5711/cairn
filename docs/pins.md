@@ -19,7 +19,7 @@ The Delivery module 0.4.0 was published to the Logos catalog. Earlier, a 0.4.0 w
 | Rust crates | `Cargo.lock` | `core/rust-lib/Cargo.lock`, `core/rust-lib/logic/Cargo.lock` | Commit the lock files. |
 | Storage module (runtime) | `=3.1.0` | `core/metadata.json`, `optional_dependencies` | Optional on purpose: the loader never requires or loads it, so `cairn_core` loads and Delivery works when Storage is absent. Basecamp 0.4.x bundles 3.1.0. 3.1.1 is not in the catalog yet. Something else must load it (Basecamp, or `load-module storage_module` in `scripts/storage-two-node.sh`). |
 | Storage module (build) | tag `v3.1.0` | `core/flake.nix`, input `storage_module`. The revision is in `core/flake.lock`. | Builds the typed client wrapper only. Keep it equal to the runtime pin. |
-| Basecamp | `0.3.2` (target) | not set | The stable release that we test against. Basecamp is not part of the package. |
+| Basecamp | `0.4.1` (target) | not set | The stable release that we test against. Basecamp is not part of the package. |
 
 ## How the version text works
 
