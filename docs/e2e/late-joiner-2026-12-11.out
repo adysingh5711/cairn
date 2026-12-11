@@ -1,0 +1,10 @@
+build: cairn_core and delivery_module
+node a Ready in 8 s
+A send 1: {"ok":true,"request_id":"0x0244d463d75bd20d1ddb2b521c2556c5fc501f2b1435d75567fcfd163abb1519"}
+A send 2: {"ok":true,"request_id":"0x5ef224344318541492aa59ce9ef26f0c312af5a3afc67859f0bc73bf1af86f6b"}
+A send 3: {"ok":true,"request_id":"0x8383efb4dd8dd65194f685c425c20c7849637131e82771f504bd6a14a3b6d6c5"}
+A sends:   11 "state":"propagated"    4 "state":"sent" 
+node b Ready in 6 s
+B store_query since 1797001598000 (0 s): {"fetched":3,"ok":true,"pages":1,"peer":"/dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmQabBHENv6kgCHAT8Cic517WQqE6RRtrmKVRCDVfazVNj","queued":3,"tried":[],"truncated":false}
+B received 3 of 3 after 1 s: late-1797001575-17942-1 store,late-1797001575-17942-2 store,late-1797001575-17942-3 store,
+PASS
