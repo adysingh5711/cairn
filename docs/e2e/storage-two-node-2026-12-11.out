@@ -1,0 +1,7 @@
+build: cairn_core, delivery_module, storage_module
+A storage_status: {"error":null,"ready":false}
+A uploaded in 0 s wall (job 3 ms, node start included): cid zDvZRwzm2kAXNQ69aGGBEaPA1QuQgaNYyMtczYW293kPS1aYw1YR
+A announces an address after 15 s from the upload (15 s waited)
+B downloaded in 15 s wall (job 14949 ms, node start included)
+B storage_status: {"error":null,"ready":true}
+PASS

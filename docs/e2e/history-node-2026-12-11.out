@@ -1,0 +1,19 @@
+these 2 derivations will be built:
+  /nix/store/xq810lywf7gh8a80g1mpk1ppz9mmqpg9-logos-storage_module-module-lib-lgx-3.1.0.drv
+  /nix/store/938hbwc658yqygqvc786q94799ya2mj1-logos-storage_module-module-lib-install.drv
+these 3 paths will be fetched (0.0 KiB download, 70.8 MiB unpacked):
+  /nix/store/56zgzsxlni6bk40p6md495mvz9snn8gf-logos-storage_module-module-lib-3.1.0
+  /nix/store/2wp273xb0q1i9wcy2mvllxm7w5yz31ig-logos-storage_module-module-lib-metadata.json
+  /nix/store/414k45i8rbzbqlfgi0pygyw9n9w82wk3-nim-unwrapped-2.2.14
+copying path '/nix/store/2wp273xb0q1i9wcy2mvllxm7w5yz31ig-logos-storage_module-module-lib-metadata.json' from 'https://cache.nix.logos.co/public'...
+copying path '/nix/store/414k45i8rbzbqlfgi0pygyw9n9w82wk3-nim-unwrapped-2.2.14' from 'https://cache.nix.logos.co/public'...
+copying path '/nix/store/56zgzsxlni6bk40p6md495mvz9snn8gf-logos-storage_module-module-lib-3.1.0' from 'https://cache.nix.logos.co/public'...
+building '/nix/store/xq810lywf7gh8a80g1mpk1ppz9mmqpg9-logos-storage_module-module-lib-lgx-3.1.0.drv'...
+building '/nix/store/938hbwc658yqygqvc786q94799ya2mj1-logos-storage_module-module-lib-install.drv'...
+history node running (log: /tmp/cairn-history-test/log). Ctrl-C stops it.
+{"link":"Starting","snapshot_state":"idle","snapshot_error":null,"snapshots":{"history_node":true,"imported_events":0,"imported_refs":0,"parts_done":0,"parts_total":0,"published":0,"refs":0,"rejected":0}}
+{"link":"Ready","snapshot_state":"idle","snapshot_error":null,"snapshots":{"history_node":true,"imported_events":0,"imported_refs":0,"parts_done":0,"parts_total":0,"published":0,"refs":0,"rejected":0}}
+{"link":"Ready","snapshot_state":"fetching","snapshot_error":null,"snapshots":{"history_node":true,"imported_events":0,"imported_refs":0,"parts_done":0,"parts_total":0,"published":0,"refs":1,"rejected":0}}
+{"link":null,"snapshot_state":null,"snapshot_error":null,"snapshots":null}
+{"link":"Ready","snapshot_state":"failed","snapshot_error":"manifest: downloadToUrl: Failed to start download.","snapshots":{"history_node":true,"imported_events":0,"imported_refs":0,"parts_done":0,"parts_total":0,"published":0,"refs":1,"rejected":0}}
+{"link":"Ready","snapshot_state":"failed","snapshot_error":"manifest: downloadToUrl: Failed to start download.","snapshots":{"history_node":true,"imported_events":0,"imported_refs":0,"parts_done":0,"parts_total":0,"published":0,"refs":1,"rejected":0}}
