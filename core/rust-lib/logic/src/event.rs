@@ -168,7 +168,7 @@ pub enum DecodeError {
 
 pub fn new_key() -> SigningKey {
     let mut seed = [0u8; 32];
-    getrandom::getrandom(&mut seed).expect("os rng");
+    getrandom::fill(&mut seed).expect("os rng");
     SigningKey::from_bytes(&seed)
 }
 

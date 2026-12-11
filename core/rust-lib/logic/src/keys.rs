@@ -55,7 +55,7 @@ impl Account {
     #[must_use]
     pub fn new(name: &str, policy: Policy, now: u64) -> Self {
         let mut seed = Zeroizing::new([0u8; 32]);
-        getrandom::getrandom(&mut *seed).expect("os rng");
+        getrandom::fill(&mut *seed).expect("os rng");
         Account { seed, name: name.into(), policy, epoch: 0, created: now }
     }
 
