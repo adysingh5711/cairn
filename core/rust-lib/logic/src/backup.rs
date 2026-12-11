@@ -221,4 +221,17 @@ mod tests {
         assert!(open_store(&export(&a, PW).unwrap(), PW).is_err());
         assert!(import(&line, PW).is_err());
     }
+
+    /// Golden: argon2id(m=64MiB,t=3,p=1) + XChaCha20-Poly1305 with a fixed salt and nonce give these exact
+    /// bytes. A crate bump that changes them breaks every sealed backup and lock file on disk.
+    #[test]
+    fn golden_fixed_salt_and_nonce_ciphertext() {
+        let (salt, nonce) = ([0x11u8; SALT], [0x22u8; NONCE]);
+        let sealed = cipher(PW, &salt)
+            .unwrap()
+            .encrypt(XNonce::from_slice(&nonce), Payload { msg: b"cairn golden plaintext", aad: VERSION.as_bytes() })
+            .unwrap();
+        let hex: String = sealed.iter().map(|x| format!("{x:02x}")).collect();
+        assert_eq!(hex, "5e5ffe6f8488e5ee097cfa2b21de1914c75b2289abdbbbe9e7165248386d3fb51caf7f6de53d");
+    }
 }
