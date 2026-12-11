@@ -32,7 +32,8 @@ Date of all entries: 2026-11-06.
 
 - Decision: Build on the current catalog pins (Delivery 0.3.3, builder 0.3.3). Re-pin to 0.4 in the last milestone.
 - Why: The 0.4 API can change. Building on stable pins avoids rework during development.
-- Revisit when: Testnet 0.4 modules are in the catalog and stable.
+- Status: DONE on 2026-12-11. The re-pin is finished. Delivery is 0.4.1. It needs the RLN chain as its own dependencies: `rln_module` 0.20.0, `rln_lez_module` 6.3.0 and `membership_allocation_client_module` 0.3.3. The builder is 0.4.0. Storage is 3.1.0 (3.1.1 is not in the catalog, and Basecamp 0.4.1 bundles 3.1.0). Basecamp is 0.4.1. LEZ is v0.4.1, and Cairn code does not use it. The network stays `logos.dev` with RLN off, as D2 says. The exact sources are in `docs/pins.md`. The check is `scripts/repin-check.sh`: 8 of 8 steps passed.
+- Revisit when: The network choice changes. See D13.
 
 ## D6 UI path
 
@@ -78,3 +79,11 @@ Date of all entries: 2026-11-06.
 - Decision: The public snapshot announcement does not carry the Storage holder's peer id or addresses. Storage snapshots stay experimental. Images (D10) stay parked. The test hook `CAIRN_STORAGE_HOLDER` stays test only.
 - Why: Slice A9 (commit d80910c, `docs/m0-findings.md` M0-k) showed that a 16 KiB download can pass when the downloader connects to the holder. The snapshot download still failed, because the manifest timed out at 420 s. A public post with holder addresses would show the holder's network address to everyone. That contradicts the privacy goal.
 - Revisit when: Storage ships a way to find holders without addresses in posts.
+
+## D13 Network policy after 0.4
+
+- Status: OPEN. Owner: the user. Nothing has changed yet. Cairn still uses `logos.dev` with RLN off.
+- Facts: Upstream now calls `logos.test` the recommended app network. It has RLN on, one membership for each user, and registries on LEZ v0.4.1. Upstream calls `logos.dev` a bleeding-edge fleet that it "redeploys freely".
+- Option (a): Stay on `logos.dev` with RLN off. No change. The risk is that the fleet can be redeployed at any time.
+- Option (b): Move to `logos.test`. Each user then needs an RLN membership. We have no funded gifter of our own, so this touches D2. It also touches the LP-0026 "clean environment" line.
+- Decision: none yet. Do not change the network until the user picks.

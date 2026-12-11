@@ -23,7 +23,7 @@ Sources: `docs/SUBMISSION-CHECKLIST.md`, `docs/decisions.md` (D1 to D11), `docs/
 | Organic conversations | Real users | B |
 | Storage use | One download that passes | A9 |
 | Chat use | Optional | C2 |
-| Testnet 0.4 | The network is not out yet | A8, B7 |
+| Testnet 0.4 | Re-pin done 2026-12-11. Network policy open (D13) | A8, B7 (done), B8 |
 | Loadable in Basecamp | A human click-through | B4 |
 | Catalog | A public catalog | B3 |
 | Non-expert use | A test with a non-expert | B5 |
@@ -165,7 +165,7 @@ One agent at a time. Each slice ends with its check and one commit.
 | B4 | Install from the catalog in stock Basecamp on a clean Mac user and on a clean Linux machine. Click through one full flow with mouse and keyboard (`docs/real-run.md`, "Needs a human"). | Needs clean machines and a human. |
 | B5 | Give the app to one person who is not a developer. Watch. Write down where the person stops. | Needs a real person. |
 | B6 | Record the narrated video from `docs/video-script.md`. | Needs the owner voice. |
-| B7 | On the day that testnet 0.4 is out: tell an agent to do the re-pin (below). | Needs the release. |
+| B7 | DONE 2026-12-11. The re-pin to 0.4.1 is finished (`docs/pins.md`, `docs/decisions.md` D5). | Was: needs the release. |
 | B8 | Decide the RLN network policy (see "Testnet 0.4"). Ask the organizers the questions in `docs/ideation/comparision.md`, section 6. | Owner decision by the project rules. |
 | B9 | Get real users. Invite a Logos Circle and the lambda-prize chat. Seed boards with real topics. Log dates and post counts from other people. Never make up posts. | Needs people and time. |
 | B10 | Volunteer history node during judging: decide yes or no. If yes, disclose it. | A server that users do not run needs your yes. |
@@ -197,14 +197,9 @@ Do not start these before Part A is done and B1 to B4 pass.
 
 ## Testnet 0.4 readiness
 
-State on 2026-11-13:
+Done on 2026-12-11. The modules are re-pinned: Delivery 0.4.1 (with the RLN chain), builder 0.4.0, Storage 3.1.0, Basecamp 0.4.1. See `docs/pins.md` and `docs/decisions.md` D5. The check `scripts/repin-check.sh` passed 8 of 8 steps. The network stays `logos.dev` with RLN off. The network policy (`logos.test` or not) is open: see D13 and B8. A14 and B8 stay open.
 
-- Delivery module: latest tag `v0.3.3` (2026-10-14). No 0.4 tag. The Logos catalog serves `delivery_module-v0.3.3`.
-- Basecamp: latest stable 0.3.2. Pre-release builds up to 2026-11-06.
-- Storage module: `v3.0.2`. Module builder: `0.3.3`.
-- Logos docs: no "testnet 0.4" text found. The last testnet change (2026-11-10) points to LEZ v0.3.2.
-- Result: testnet 0.4 is not available. Cairn runs on the newest released pins.
-- Sign: the Delivery main branch now holds an RLN preset table and RLN fleet tests (2026-11-12). It is possible that the 0.4 presets turn RLN on.
+Old state, 2026-11-13, kept for history: testnet 0.4 was not out. Delivery was `v0.3.3`, Basecamp 0.3.2, Storage `v3.0.2`, builder `0.3.3`.
 
 The re-pin, case 1 (the 0.4 preset has no RLN):
 

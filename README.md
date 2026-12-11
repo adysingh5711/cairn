@@ -4,7 +4,7 @@ A cairn is a pile of stones that travellers add to without signing them. In Cair
 
 Cairn is a forum that runs as a Logos Basecamp app. It has no server. Every user keeps a full copy of the boards they follow. Posts travel over Logos Delivery. This is our submission for [LP-0026](https://github.com/logos-co/lambda-prize/blob/master/prizes/LP-0026.md).
 
-Status: it runs end to end on the `logos.dev` network in Basecamp 0.3.2. Some LP-0026 items are not done yet. Read "What is not proven" and `docs/SUBMISSION-CHECKLIST.md` before you judge it.
+Status: it runs end to end on the `logos.dev` network in Basecamp. The pins target Basecamp 0.4.1. Some LP-0026 items are not done yet. Read "What is not proven" and `docs/SUBMISSION-CHECKLIST.md` before you judge it.
 
 ## Screenshots
 
@@ -61,10 +61,10 @@ The threat model, with a named test for each limit, is in [docs/security.md](doc
 
 TODO: the catalog is not public yet. When it is, the steps are:
 
-1. Open Logos Basecamp 0.3.2.
+1. Open Logos Basecamp 0.4.1.
 2. Open Package Manager and choose Add repository.
 3. Paste `<TODO: catalog URL, for example https://raw.githubusercontent.com/OWNER/CATALOG/main/logos-repo.json>`.
-4. Install `cairn_ui`. Basecamp installs `cairn_core` and `delivery_module` 0.3.3 with it.
+4. Install `cairn_ui`. Basecamp installs `cairn_core` and `delivery_module` 0.4.1 with it, plus the RLN modules that Delivery needs (`docs/pins.md`).
 5. Open Cairn from the rail.
 
 The same flow works today with a local test catalog. See `docs/catalog.md`. It has not been tried with a public catalog yet, and `delivery_module` coming from the official catalog is not proven.
@@ -80,7 +80,7 @@ python3 scripts/check-lgx-manifest.py result-core/*.lgx core/metadata.json
 python3 scripts/check-lgx-manifest.py result-ui/*.lgx ui/metadata.json
 ```
 
-A local build holds only your own platform (the host variant). Then install the two `.lgx` files and `delivery_module` 0.3.3 into a Basecamp profile with `lgpm` (the package manager that Basecamp uses). The commands are in `docs/catalog.md` ("Install check without the GUI"). `scripts/real-run.sh` does all of this for you in two test profiles.
+A local build holds only your own platform (the host variant). Then install the two `.lgx` files and `delivery_module` 0.4.1 into a Basecamp profile with `lgpm` (the package manager that Basecamp uses). The commands are in `docs/catalog.md` ("Install check without the GUI"). `scripts/real-run.sh` does all of this for you in two test profiles.
 
 Program addresses: none. Cairn has no chain program. The network is `logos.dev`, set in `core/rust-lib/logic/src/lib.rs`.
 
@@ -164,9 +164,10 @@ What Cairn cannot hide:
 What is not proven:
 
 - Storage snapshots are best effort. We built and tested the format, the checks and the retry rules. The upload side works on the real node. On the real network no second node finished a download of a snapshot in the 2026-11-07 runs. Whole blobs of 1 KiB and 8 KiB passed once, and blobs of 16 KiB and more failed in one run. So we have not shown that a history node serves a snapshot after the publisher goes offline. The evidence is in `docs/m0-findings.md` (M0-g, M0-h, M0-i, M0-k). On 2026-11-14 a 16 KiB blob passed two times in a row when the downloader called `connect` to the holder first (M0-k). The snapshot check still failed, because the announcement carries no holder address. Snapshots stay experimental. The guaranteed catch-up is layers 1 to 3.
-- Testnet 0.4 has not launched, and we found no public 0.4 preset. We run Delivery 0.3.3 on `logos.dev`. The switch is the network preset plus the pins in `docs/pins.md` (decision D5). We have not run it on 0.4.
+- We re-pinned to the 0.4 modules (Delivery 0.4.1, Storage 3.1.0, Basecamp 0.4.1; `docs/pins.md`, decision D5). We still run on `logos.dev` with RLN off. Upstream now recommends `logos.test` (RLN on). We have not moved, and the choice is open (decision D13).
 - `logos.dev` has no RLN (rate limiting with a membership proof). Spam control is proof of work plus rate limits. This is weaker than RLN. Decision D2 has the reasons.
 - A returning user who was offline for hours is not tested. Store retention is not measured.
+- `scripts/returning-user.sh` failed once on a send stall under 0.4.1 and passed on retry (`docs/e2e/returning-user-2026-12-11-try1.out`).
 - We ran only on one machine, on macOS. No cross-machine, Linux or Windows run.
 - The Basecamp run used a test driver, not a human mouse and keyboard (`docs/real-run.md`, "Needs a human").
 - There is no organic use yet. See `docs/SUBMISSION-CHECKLIST.md`.

@@ -16,7 +16,7 @@ State on 2026-11-07. "Done" means that the repo holds evidence. "Not done" names
 | Create topics and reply | Done | `docs/real-run.md` (A posts, B replies) |
 | Reply by uid, alias or no id | Done | `Who` in `event.rs`, `ModePicker.qml` |
 | Identity rotation | Done | `Policy` in `keys.rs`, `PolicyPicker.qml` |
-| Basecamp GUI with local build steps, loadable | Done, with a limit | `README.md`. Loads in Basecamp 0.3.2 with a test driver. No human mouse and keyboard run yet. |
+| Basecamp GUI with local build steps, loadable | Done, with a limit | `README.md`. Loaded in Basecamp 0.3.2 with a test driver (2026-11-06). Pins now target Basecamp 0.4.1. No human mouse and keyboard run yet. |
 | Pre-built in a Logos module catalog | Not done | Local test catalog only (`docs/catalog.md`). |
 | Usable by a non-expert | Partly | Pending, failed and empty states exist. No hallway test. |
 | Reusable components | Done | `logic` crate with no IO, `ui/src/components/` |
@@ -54,7 +54,7 @@ The full script, with exact words and clicks and a map from each LP-0026 line to
 5. Go offline. Post. Show the outbox, then go online and show it sent. Show a failed post with Retry.
 6. Close one profile. Post from the other. Open the first and show catch-up.
 7. Show the Network page and its counters.
-8. Say plainly what is not proven: Storage snapshots, testnet 0.4, mix routing is Preferred.
+8. Say plainly what is not proven: Storage snapshots, the network policy after 0.4 (D13), mix routing is Preferred.
 
 ## Owner-only actions
 
@@ -66,5 +66,5 @@ The full script, with exact words and clicks and a map from each LP-0026 line to
 6. Get real users. Invite Logos Circles or the lambda-prize chat. Seed boards with real topics. Log dates and post counts from other people. Never fabricate.
 7. Ask the organizers three things. When does testnet 0.4 launch, and which preset does it use? Is `logos.dev` with proof of work accepted without RLN? Do public entry nodes count as a service?
 8. Put your name, the repository URL and the terms statement into `FURPS.md`. Open the pull request to `lambda-prize`.
-9. After testnet 0.4 launches, change the preset and pins, re-run `scripts/two-node.sh`, `scripts/late-joiner.sh`, `scripts/forum-e2e.sh` and `scripts/real-run.sh`, and commit the dated results.
+9. The pins are on 0.4 (done 2026-12-11, D5). If the user picks `logos.test` (D13), change the preset, re-run `scripts/two-node.sh`, `scripts/late-joiner.sh`, `scripts/forum-e2e.sh` and `scripts/real-run.sh`, and commit the dated results.
 10. Plan the number of submissions. The prize allows 3, one for each week. Do not spend one on an incomplete entry.

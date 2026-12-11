@@ -239,7 +239,7 @@ Limits: `Main.qml` ≤ 300 lines, page ≤ 400, component ≤ 200, theme ≤ 200
 
 ## Spike result (build step 0)
 
-Run with builder 0.3.3, `nix build ./ui#lgx-portable`, then `tar tzf` on the .lgx (an .lgx is a gzip tar, not a zip).
+Run with builder 0.4.0, `nix build ./ui#lgx-portable`, then `tar tzf` on the .lgx (an .lgx is a gzip tar, not a zip).
 - Everything under `ui/src/` ships, whole directory tree, under `variants/<platform>/src/`: `src/theme/Tokens.qml`, `src/theme/qmldir`, `src/js/*.js`, and a test file `src/fonts/*.txt` in the spike. Metadata `view` is `src/Main.qml`. The builder also writes its own `src/qmldir` (module line only). `icons/` ships too. `ui/tests/` does not ship.
 - Basecamp's QML sandbox (`app/restricted/QmlSandbox.cpp`) allows files and qmldir under the module's install dir. It forbids only a `plugin` directive in that qmldir. A singleton line is fine.
 - `qmltestrunner` (Qt 6.9.2 engine) loads the `Tokens` singleton through `src/theme/qmldir` with `import "theme"`. Check: `scripts/qmltest.sh`.

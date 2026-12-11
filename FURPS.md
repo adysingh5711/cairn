@@ -28,12 +28,12 @@ Cairn is a forum that runs as a Logos Basecamp app. Users keep a full copy of th
 - [x] No centralised server or service. Each client holds a full replica. The `logos.dev` entry nodes are the Logos network, not ours. Optional history nodes are run by volunteers.
 - [x] Logos Delivery is used for posts (`core/rust-lib/src/link.rs`, `docs/m0-findings.md`).
 - [ ] Logos Storage is used, but not proven (see Functionality). Logos Chat is not used.
-- [ ] Testnet 0.4. Not met. The network has not launched. We run Delivery 0.3.3 on `logos.dev`.
+- [ ] Testnet 0.4. Partly met. We re-pinned to the 0.4 modules (Delivery 0.4.1) and the final-tree check passed 8 of 8 steps (`docs/e2e/`, dated 2026-12-11). We still run on `logos.dev` with RLN off. The network policy is open (`docs/decisions.md` D13).
 - [x] One or more accounts.
 - [x] Create topics and reply.
 - [x] Reply by uid, by alias (with an optional uid) or without an id.
 - [x] Identity rotation: never, per board, per thread, time based, and manual.
-- [x] Basecamp app with local build instructions (`README.md`). It loads in Basecamp 0.3.2 (`docs/real-run.md`).
+- [x] Basecamp app with local build instructions (`README.md`). It loads in Basecamp 0.3.2 (`docs/real-run.md`, a 2026-11-06 run). The pins now target Basecamp 0.4.1 (`docs/pins.md`).
 - [ ] Pre-built in a module catalog. TODO. A local test catalog works (`docs/catalog.md`). No public catalog.
 - [ ] Usable by a non-expert. Partly. Pending and error states exist. No test with a real non-expert yet.
 - [x] Reusable components: the logic crate has no IO, and the UI has about 40 QML components.
@@ -57,13 +57,13 @@ One row for each line of LP-0026. States: Done, Partly, Not yet, Owner action. A
 | Logos Delivery for posts | Done | `docs/e2e/forum-e2e-2026-11-13.out` (12 PASS), `docs/e2e/late-joiner-2026-11-13.out`, `docs/e2e/returning-user-2026-11-13.out`, `docs/real-run.md`. |
 | Logos Storage | Partly | Experimental. Tests: `a_snapshot_is_published_once_and_a_node_with_no_history_recovers_from_it_alone` (`core/rust-lib/src/net.rs`) and the snapshot tests in `core/rust-lib/logic/src/snapshot.rs`. Real network: a 16 KiB download passed twice (`docs/e2e/storage-two-node-connect-run1-2026-11-14.out`, `docs/e2e/storage-two-node-connect-run2-2026-11-14.out`), the snapshot check failed (`docs/e2e/snapshot-e2e-2026-11-14.out`). `docs/m0-findings.md` M0-k. `docs/decisions.md` D8 and D12. `docs/security.md` section 14. |
 | Logos Chat | Not yet | Optional. Not used. `docs/decisions.md` D11. |
-| Testnet 0.4, end to end | Not yet | The network has not launched. Runs use `logos.dev` with Delivery 0.3.3. Re-pin plan: `docs/pins.md`, `scripts/repin-check.sh`, `docs/decisions.md` D5. |
+| Testnet 0.4, end to end | Partly | The re-pin is done: Delivery 0.4.1, builder 0.4.0, Storage 3.1.0, Basecamp 0.4.1 (`docs/pins.md`, `docs/decisions.md` D5). The 2026-12-11 runs in `docs/e2e/` use `logos.dev` with RLN off. Whether to move to `logos.test` is open (`docs/decisions.md` D13). |
 | One or more accounts | Done | Tests in `core/rust-lib/logic/src/keys.rs` (`accounts_are_isolated`) and `core/rust-lib/logic/src/backup.rs`. UI: `ui/tests/tst_account_pages.qml`. Video: Scene 3 and 6. |
 | Create topics and reply | Done | `core/rust-lib/logic/src/reducer.rs` (`replies_form_a_tree_through_parent`). `docs/e2e/forum-e2e-2026-11-13.out` (steps 1 to 3). `docs/real-run.md` (A posts, B replies). `ui/tests/tst_thread.qml`. Video: Scene 4 and 5. |
 | Reply by uid, by alias, or without an id | Done | `core/rust-lib/logic/src/event.rs` (`every_who_mode_roundtrips_on_thread_and_reply`, `alias_without_uid_carries_no_uid_bytes`), `core/rust-lib/logic/src/reducer.rs` (`who_modes_show_the_right_author`), `ui/tests/tst_composer.qml`. `docs/security.md` section 3. Video: Scene 5. |
 | Identity rotation or a policy for it | Done | `core/rust-lib/logic/src/keys.rs` (`manual_rotation_changes_keys`, `time_based_rotates_on_day_boundaries_since_creation`, `anonymous_keys_always_differ`). `docs/security.md` sections 4 and 5. Video: Scene 6. |
 | Optional extra: own flair | Done | Local search (`core/rust-lib/logic/src/search.rs`, `ui/tests/tst_search.qml`), unread markers (`core/rust-lib/logic/src/unread.rs`, `ui/tests/tst_unread.qml`), Network page (`ui/src/pages/NetworkPage.qml`). Video: Scene 8 and 9. |
-| Basecamp GUI with local build steps, loadable in Basecamp | Done | `README.md` (build steps). `docs/real-run.md` (loads in Basecamp 0.3.2 with a test driver, screenshots in `docs/screenshots/`). No person has used it with a mouse and keyboard yet. Video: Scene 2 and 11. |
+| Basecamp GUI with local build steps, loadable in Basecamp | Done | `README.md` (build steps). `docs/real-run.md` (loads in Basecamp 0.3.2 with a test driver in the 2026-11-06 run, screenshots in `docs/screenshots/`). No person has used it with a mouse and keyboard yet. Video: Scene 2 and 11. |
 | Pre-built in a Logos module catalog | Owner action | A local test catalog works (`docs/catalog.md`). No public catalog exists. |
 | Usable by a non-expert, clear error and pending states | Partly | Pending and error states: `ui/tests/tst_outbox.qml` (`test_failed_rows_say_why_in_plain_words`), `ui/tests/tst_pages.qml`. Screenshots: `docs/screenshots/real-a-a-sees-reply.png`. No test with a real non-expert. Video: Scene 3 to 8. |
 | Reusable components, sound design | Done | The logic crate has no IO (`core/rust-lib/logic/src/lib.rs`). `ui/src/components/` holds the UI parts. `docs/decisions.md`. Video: Scene 11. |
@@ -92,7 +92,8 @@ Status: core functions done. Two extras are not proven.
 - Gaps:
   - Storage snapshots do not work between nodes on the real network. Evidence: `docs/m0-findings.md` (M0-g to M0-i). Layers 1 to 3 give the guaranteed catch-up.
   - No Chat. No images. No search. No unread markers.
-  - Testnet 0.4 not run. The switch is the preset plus the pins (`docs/pins.md`).
+  - Testnet 0.4: the modules are re-pinned and checked, but we run on `logos.dev` with RLN off. The network policy is open (`docs/decisions.md` D13).
+  - `scripts/returning-user.sh` failed once on a send stall under 0.4.1 and passed on retry (`docs/e2e/returning-user-2026-12-11-try1.out`, then `docs/e2e/returning-user-2026-12-11.out`).
   - Aliases are not unique. Anonymous posts are remembered on the posting device.
 
 ### Usability
