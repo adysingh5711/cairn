@@ -11,7 +11,7 @@ license = "MIT OR Apache-2.0"
 argon2 = "0.5"
 base64 = "0.22"
 chacha20poly1305 = "0.10"
-hkdf = "0.12"
+hkdf = "0.13"
 unicode-normalization = "0.1"
 zeroize = { version = "1", features = ["serde"] }
 ed25519-dalek = "2.1"
@@ -19,7 +19,7 @@ getrandom = "0.2"
 postcard = { version = "1.2", features = ["alloc"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 
 # Signature checks dominate the tests; optimise deps even in debug (as Pukaar).
 [profile.dev.package."*"]
