@@ -22,7 +22,8 @@ if [ -z "${SKIP_BUILD:-}" ]; then
   "$NIX" build --accept-flake-config "$ROOT/core#lgx-portable" --out-link "$ROOT/result-core"
   "$NIX" build --accept-flake-config "$ROOT/ui#lgx-portable" --override-input cairn_core "path:$ROOT/core" --out-link "$ROOT/result-ui"
 fi
-"$NIX" build --accept-flake-config github:logos-co/logos-delivery-module/v0.3.3#lgx-portable --out-link "$W/delivery-lgx"
+. "$ROOT/scripts/delivery-pins.sh"
+rm -f "$W"/delivery-lgx*; "$NIX" build --accept-flake-config "${DELIVERY_FLAKES[@]/%/#lgx-portable}" --out-link "$W/delivery-lgx"
 LGPM="${LGPM:-$(ls /Users/aditya/Dev/Hackathons/logos-works/cairn-catalog-test/lgpm-portable/bin/lgpm 2>/dev/null || true)}"
 [ -x "$LGPM" ] || { "$NIX" build --accept-flake-config github:logos-co/logos-package-manager#cli-portable --out-link "$W/lgpm-portable"; LGPM="$W/lgpm-portable/bin/lgpm"; }
 swiftc -O "$ROOT/scripts/real-run/wins.swift" -o "$W/wins" 2>/dev/null || true
@@ -30,7 +31,7 @@ swiftc -O "$ROOT/scripts/real-run/wins.swift" -o "$W/wins" 2>/dev/null || true
 # 2. two profiles
 for p in a b; do
   D="$BASE/real-$p"; rm -rf -- "$D"; mkdir -p "$D/modules" "$D/plugins"
-  for f in "$W"/delivery-lgx/*.lgx "$ROOT"/result-core/*.lgx "$ROOT"/result-ui/*.lgx; do
+  for f in "$W"/delivery-lgx*/*.lgx "$ROOT"/result-core/*.lgx "$ROOT"/result-ui/*.lgx; do
     "$LGPM" --modules-dir "$D/modules" --ui-plugins-dir "$D/plugins" install --file "$f" --allow-unsigned >/dev/null
   done
   if [ $MANUAL = 0 ]; then

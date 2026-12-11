@@ -26,8 +26,8 @@ UID_MODE='{"mode":"uid","name":"","show_uid":false}'
 mkdir -p "$W/mods"
 echo "build: cairn_core and delivery_module"
 "$NIX" build --accept-flake-config "$ROOT/core#install" -o "$W/core-inst" || { echo "FAIL: build"; exit 1; }
-"$NIX" build --accept-flake-config github:logos-co/logos-delivery-module/v0.3.3#install -o "$W/deliv-inst" || { echo "FAIL: build delivery"; exit 1; }
-cp -RL "$W/core-inst/modules/cairn_core" "$W/deliv-inst/modules/delivery_module" "$W/mods/"
+install_delivery "$W" "$W/mods" || { echo "FAIL: build delivery"; exit 1; }
+cp -RL "$W/core-inst/modules/cairn_core" "$W/mods/"
 chmod -R u+w "$W/mods"
 
 ctl() { local n=$1; shift; LOGOSCORE_CONFIG_DIR="$W/$n/cfg" "$LS" "$@"; }

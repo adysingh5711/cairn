@@ -10,6 +10,13 @@ if [ "${BASH_SOURCE[0]}" != "$0" ]; then
   [ -x "$LS_BIN" ] || { echo "FAIL: no logoscore or logosctl binary. Set LOGOSCORE=/path/to/logoscore" >&2; exit 2; }
   export LS_BIN
   LS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib-host.sh"
+  . "$(dirname "${BASH_SOURCE[0]}")/delivery-pins.sh"
+  # install_delivery <work dir> <modules dir>: build Delivery and its RLN chain (dev variant) and copy them into <modules dir>.
+  install_delivery() {
+    "${NIX:-nix}" build --accept-flake-config "${DELIVERY_FLAKES[@]/%/#install}" -o "$1/deliv-inst" || return 1
+    local d; for d in "$1"/deliv-inst*; do cp -RL "$d/modules/." "$2/"; done
+    chmod -R u+w "$2"
+  }
   return 0
 fi
 

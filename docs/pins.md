@@ -17,7 +17,7 @@ The Delivery module 0.4.0 was published to the Logos catalog. Earlier, a 0.4.0 w
 | Rust SDK source | from builder `0.4.0` | `core/rust-lib/Cargo.toml` path `../logos-rust-sdk-src` | The builder stages this folder. It is not in git. To make it: `nix build github:logos-co/logos-module-builder/0.4.0#rust-sdk-src --out-link core/logos-rust-sdk-src`. |
 | Qt for the QML tests | 6.9.2 | the nixpkgs in builder `0.4.0` (unchanged from 0.3.3) | `scripts/qmltest.sh` and the `qml` CI job use it. |
 | Rust crates | `Cargo.lock` | `core/rust-lib/Cargo.lock`, `core/rust-lib/logic/Cargo.lock` | Commit the lock files. |
-| Storage module (runtime) | `=3.1.0` | `core/metadata.json`, `optional_dependencies` | Optional on purpose: the loader never requires or loads it, so `cairn_core` loads and Delivery works when Storage is absent. Basecamp 0.4.x bundles 3.1.0. 3.1.1 is not in the catalog yet. Something else must load it (Basecamp, or `load-module storage_module` in `scripts/storage-two-node.sh`). |
+| Storage module (runtime) | `=3.1.0` | `core/metadata.json`, `optional_dependencies` | Optional on purpose: the loader never requires or loads it. With no Storage, `cairn_core` loads and Delivery works. Basecamp 0.4.x bundles 3.1.0. 3.1.1 is not in the catalog yet. Something else must load it (Basecamp, or `load-module storage_module` in `scripts/storage-two-node.sh`). |
 | Storage module (build) | tag `v3.1.0` | `core/flake.nix`, input `storage_module`. The revision is in `core/flake.lock`. | Builds the typed client wrapper only. Keep it equal to the runtime pin. |
 | Basecamp | `0.4.1` (target) | not set | The stable release that we test against. Basecamp is not part of the package. |
 
@@ -38,6 +38,19 @@ To run steps 2 to 5 in one go, run `scripts/repin-check.sh`. It stops at the fir
 
 The testnet 0.4 re-pin (decision D5) is one change of the Delivery rows and a check run.
 
-## Delivery 0.4.1 dependencies (slice 1 finding)
+## Delivery 0.4.1 dependencies (the RLN chain)
 
-Delivery 0.4.1 declares `"dependencies": ["rln_module"]` in its own metadata, even on `logos.dev` where RLN is off. The built `cairn_core` manifest lists only `delivery_module` (`=0.4.1`) and optional `storage_module` (`=3.1.0`), so `core/metadata.json` needs no RLN entries: the package manager should resolve `rln_module` and its own chain (`rln_lez_module`, `membership_allocation_client_module`) from Delivery's manifest. This is not yet tested with a real install from the catalog. Check it in the install-chain test before we add anything.
+Delivery 0.4.1 declares `"dependencies": ["rln_module"]` in its own metadata, even on `logos.dev` where RLN is off. The host refuses to load `delivery_module` unless the whole chain is installed. The chain is loaded but never started on `logos.dev`.
+
+| Module | Version | Source (rev from Delivery v0.4.1 `flake.lock`, tag `rln-0.4.0`) | Needs |
+|---|---|---|---|
+| `delivery_module` | 0.4.1 | `github:logos-co/logos-delivery-module/v0.4.1` | `rln_module` |
+| `rln_module` | 0.20.0 | `github:logos-co/logos-rln-module/3ecb3ee35697700d90d9b1d004cfd5c2e2064358` | `rln_lez_module`, `membership_allocation_client_module` |
+| `rln_lez_module` | 6.3.0 | `github:logos-co/logos-rln-lez-module/215be96b8b115741c332d53fa03f6d6f31207044` | none |
+| `membership_allocation_client_module` | 0.3.3 | `github:logos-co/logos-membership-allocation-client-module/e9cef12455b577088a485142e41e65a564047f15` | none |
+
+The same versions are in the catalog (`logos-co/logos-modules-release`: `rln_module-v0.20.0`, `rln_lez_module-v6.3.0`, `membership_allocation_client_module-v0.3.3`).
+
+Set in: `scripts/delivery-pins.sh` (one list). `scripts/lib-host.sh` `install_delivery` builds the `#install` (dev) outputs for the headless scripts. `scripts/real-run.sh` builds the `#lgx-portable` outputs for Basecamp. Change all four rows together with the Delivery rows above.
+
+`core/metadata.json` lists only `delivery_module`. It does not list the RLN chain: Cairn does not call RLN, and the chain is Delivery's own dependency. We expect a catalog install to resolve the chain from Delivery's manifest. That part is not yet tested with a real catalog install (see `docs/catalog.md`).

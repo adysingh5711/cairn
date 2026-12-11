@@ -17,6 +17,12 @@ A catalog is a repo that lists packages. Basecamp reads its `logos-repo.json`, t
 
 The crates.io 403 error (see `logos-module-builder#159`) did not appear. The Rust crates were already in the Nix store. If it appears on a clean machine or in CI, use the patched fetcher in `lez-faucet/faucet-module/flake.nix` (`fetchCargoVendorPatched`). Keep it scoped to our Rust crate. See `lez-faucet/docs/releasing.md`.
 
+## Delivery 0.4.1 and the RLN chain
+
+Since Delivery 0.4.x, installing `delivery_module` is not enough. It needs `rln_module` 0.20.0, which needs `rln_lez_module` 6.3.0 and `membership_allocation_client_module` 0.3.3. Without them the host does not load Delivery, so `cairn_core` does not load either. All three are in the official catalog. The exact sources and revisions are in `docs/pins.md`, "Delivery 0.4.1 dependencies". The headless scripts install the chain with `install_delivery` (`scripts/lib-host.sh`). `scripts/real-run.sh` installs the chain's `.lgx` files into each Basecamp profile.
+
+Still to check: a person installs `cairn_ui` in Basecamp, and Basecamp resolves the chain from the official catalog.
+
 ## Build the packages
 
 ```sh
@@ -26,7 +32,7 @@ python3 scripts/check-lgx-manifest.py result-core/*.lgx core/metadata.json
 python3 scripts/check-lgx-manifest.py result-ui/*.lgx ui/metadata.json
 ```
 
-A local build holds only the host variant (`darwin-arm64`). Only CI builds all variants. Do not publish a local build as if it covered Linux.
+A local build holds only the host variant (`darwin-arm64`). Only CI builds all variants. A local build does not cover Linux. Do not publish it as a Linux build.
 
 If you add a key to a `metadata.json` file, the check fails with "unclassified key". Add the key to `ROUND_TRIP` or `BUILD_ONLY` in the script.
 

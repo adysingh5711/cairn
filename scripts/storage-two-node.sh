@@ -24,9 +24,9 @@ command -v jq >/dev/null || { echo "FAIL: jq missing" >&2; exit 2; }
 mkdir -p "$W/mods"
 echo "build: cairn_core, delivery_module, storage_module"
 "$NIX" build --accept-flake-config "$ROOT/core#install" -o "$W/core-inst" || { echo "FAIL: build"; exit 1; }
-"$NIX" build --accept-flake-config github:logos-co/logos-delivery-module/v0.3.3#install -o "$W/deliv-inst" || { echo "FAIL: build delivery"; exit 1; }
-"$NIX" build --accept-flake-config github:logos-co/logos-storage-module/v3.0.2#install -o "$W/stor-inst" || { echo "FAIL: build storage"; exit 1; }
-cp -RL "$W/core-inst/modules/cairn_core" "$W/deliv-inst/modules/delivery_module" "$W/stor-inst/modules/storage_module" "$W/mods/"
+install_delivery "$W" "$W/mods" || { echo "FAIL: build delivery"; exit 1; }
+"$NIX" build --accept-flake-config github:logos-co/logos-storage-module/v3.1.0#install -o "$W/stor-inst" || { echo "FAIL: build storage"; exit 1; }
+cp -RL "$W/core-inst/modules/cairn_core" "$W/stor-inst/modules/storage_module" "$W/mods/"
 chmod -R u+w "$W/mods"
 
 ctl() { local n=$1; shift; HOME="$W/$n/home" LOGOSCORE_CONFIG_DIR="$W/$n/cfg" "$LS" "$@"; }

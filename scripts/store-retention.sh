@@ -16,8 +16,7 @@ PEERS=$(grep -o '"/dns4/[^"]*"' "$ROOT/core/rust-lib/logic/src/store.rs" | tr -d
 
 [ -d "$W" ] && chmod -R u+w "$W" && rm -rf "$W"
 mkdir -p "$W/mods"
-"$NIX" build --accept-flake-config github:logos-co/logos-delivery-module/v0.3.3#install -o "$W/deliv-inst" || { echo "FAIL: build"; exit 1; }
-cp -RL "$W/deliv-inst/modules/delivery_module" "$W/mods/"; chmod -R u+w "$W/mods"
+install_delivery "$W" "$W/mods" || { echo "FAIL: build delivery"; exit 1; }
 ctl() { LOGOSCORE_CONFIG_DIR="$W/cfg" "$LS" "$@"; }
 LOGOSCORE_CONFIG_DIR="$W/cfg" "$LS" -D -m "$W/mods" --persistence-path "$W/data" >"$W/log" 2>&1 &
 trap 'ctl stop >/dev/null 2>&1; kill $! 2>/dev/null' EXIT

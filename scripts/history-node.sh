@@ -13,10 +13,10 @@ command -v jq >/dev/null || { echo "jq missing" >&2; exit 2; }
 
 mkdir -p "$W/mods" "$W/home"
 "$NIX" build --accept-flake-config "$ROOT/core#install" -o "$W/core-inst" || exit 1
-"$NIX" build --accept-flake-config github:logos-co/logos-delivery-module/v0.3.3#install -o "$W/deliv-inst" || exit 1
-"$NIX" build --accept-flake-config github:logos-co/logos-storage-module/v3.0.2#install -o "$W/stor-inst" || exit 1
-rm -rf "$W/mods"; mkdir -p "$W/mods"
-cp -RL "$W/core-inst/modules/cairn_core" "$W/deliv-inst/modules/delivery_module" "$W/stor-inst/modules/storage_module" "$W/mods/"
+"$NIX" build --accept-flake-config github:logos-co/logos-storage-module/v3.1.0#install -o "$W/stor-inst" || exit 1
+[ -d "$W/mods" ] && chmod -R u+w "$W/mods"; rm -rf "$W/mods"; mkdir -p "$W/mods"
+install_delivery "$W" "$W/mods" || exit 1
+cp -RL "$W/core-inst/modules/cairn_core" "$W/stor-inst/modules/storage_module" "$W/mods/"
 chmod -R u+w "$W/mods"
 
 # Storage's init writes $HOME/.logos_storage, so this node gets its own HOME.
