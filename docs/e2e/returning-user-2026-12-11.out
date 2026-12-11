@@ -1,0 +1,41 @@
+build: cairn_core and delivery_module
+== A up, creates a board and a thread
+  node a Ready in 7 s
+jq: error (at <stdin>:1): Cannot iterate over null (null)
+PASS  A board is sent
+PASS  A thread is sent
+  board 0000014fb6cb081eb29960c0c7f9c22a9f6a1a7674ba95eacf95b18c2e31f373 thread 000022602bb7f4dde5001375d20f89311197136a8f95bfc8bba759a3d6e07678
+== B up, sees the thread, replies, A sees the reply (the exchange)
+  node b Ready in 5 s
+PASS  1a B sees the thread
+PASS  1b B reply is sent
+PASS  1c A sees the reply
+== B stops. A sends 3 replies, then A stops
+PASS  2.1 A reply 1 is sent
+PASS  2.2 A reply 2 is sent
+PASS  2.3 A reply 3 is sent
+== B stays offline for 10 minutes (from 21:17:58)
+  offline 0 of 10 min
+  offline 1 of 10 min
+  offline 2 of 10 min
+  offline 3 of 10 min
+  offline 4 of 10 min
+  offline 5 of 10 min
+  offline 6 of 10 min
+  offline 7 of 10 min
+  offline 8 of 10 min
+  offline 9 of 10 min
+== B starts again (same profile, A is gone)
+  node b Ready in 7 s
+PASS  3.1 B shows reply 1
+PASS  3.2 B shows reply 2
+PASS  3.3 B shows reply 3
+  B network: {"link":"Ready","topics":6,"counters":{"received":3,"received_store":0}}
+  B log, catch-up lines:
+    [2026-12-11 21:28:02.164] [out] [delivery_module] INF 2026-12-11 21:28:02.164+05:30 Configuration: Enabled protocols           topics="waku conf" tid=24954871 relay=false rlnRelay=false store=false filter=false lightPush=false peerExchange=true rendezvous=false
+    [2026-12-11 21:28:02.166] [out] [delivery_module] INF 2026-12-11 21:28:02.166+05:30 mounting store client                      topics="waku node store api" tid=24954871
+    [2026-12-11 21:28:02.167] [out] [delivery_module] INF 2026-12-11 21:28:02.167+05:30 Messaging API settings                     topics="logosdelivery" tid=24954871 reliability=true anonymityLevel=Preferred rateLimitEnabled=false rateLimitEpochPeriodSec=600 rateLimitMessagesPerEpoch=1 maxSendsInFlight=50 backfillEnabled=true backfillRequestTimeout=10s
+    [2026-12-11 21:28:08.692] [info] [logos] [delivery_module] DeliveryModuleImpl::storeQuery called with peerAddr: /dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmQabBHENv6kgCHAT8Cic517WQqE6RRtrmKVRCDVfazVNj
+    [2026-12-11 21:28:10.135] [info] [logos] [delivery_module] DeliveryModuleImpl::storeQuery called with peerAddr: /dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmQabBHENv6kgCHAT8Cic517WQqE6RRtrmKVRCDVfazVNj
+    [2026-12-11 21:28:11.386] [info] [logos] [delivery_module] DeliveryModuleImpl::storeQuery called with peerAddr: /dns4/delivery-01.do-ams3.logos.dev.status.im/tcp/30303/p2p/16Uiu2HAmQabBHENv6kgCHAT8Cic517WQqE6RRtrmKVRCDVfazVNj
+PASS: B showed all 3 replies after 10 min offline
