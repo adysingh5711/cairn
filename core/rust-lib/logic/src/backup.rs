@@ -39,7 +39,7 @@ fn seal(accounts: &[Account], password: &str, version: &str) -> Result<String, S
     let plain = Zeroizing::new(postcard::to_allocvec(accounts).map_err(|e| e.to_string())?);
     let (salt, nonce) = (random::<SALT>(), random::<NONCE>());
     let sealed = cipher(password, &salt)?
-        .encrypt(XNonce::from_slice(&nonce), Payload { msg: &plain, aad: version.as_bytes() })
+        .encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: version.as_bytes() })
         .map_err(|_| "could not seal the backup".to_string())?;
     let raw = [&salt[..], &nonce, &sealed].concat();
     Ok(format!("{version}{}", URL_SAFE_NO_PAD.encode(raw)))
@@ -60,7 +60,7 @@ fn open_sealed(blob: &str, password: &str, version: &str, allow_empty: bool) -> 
     let (nonce, sealed) = rest.split_at(NONCE);
     let plain = Zeroizing::new(
         cipher(password, salt)?
-            .decrypt(XNonce::from_slice(nonce), Payload { msg: sealed, aad: version.as_bytes() })
+            .decrypt(&XNonce::try_from(nonce).map_err(|_| NOT_BACKUP)?, Payload { msg: sealed, aad: version.as_bytes() })
             .map_err(|_| "wrong password or damaged backup".to_string())?,
     );
     let (accounts, rest): (Vec<Account>, _) =
@@ -192,7 +192,7 @@ mod tests {
             let (salt, nonce) = (random::<SALT>(), random::<NONCE>());
             let sealed = cipher(PW, &salt)
                 .unwrap()
-                .encrypt(XNonce::from_slice(&nonce), Payload { msg: &plain, aad: VERSION.as_bytes() })
+                .encrypt(&XNonce::from(nonce), Payload { msg: &plain, aad: VERSION.as_bytes() })
                 .unwrap();
             format!("{VERSION}{}", URL_SAFE_NO_PAD.encode([&salt[..], &nonce, &sealed].concat()))
         };
@@ -229,7 +229,7 @@ mod tests {
         let (salt, nonce) = ([0x11u8; SALT], [0x22u8; NONCE]);
         let sealed = cipher(PW, &salt)
             .unwrap()
-            .encrypt(XNonce::from_slice(&nonce), Payload { msg: b"cairn golden plaintext", aad: VERSION.as_bytes() })
+            .encrypt(&XNonce::from(nonce), Payload { msg: b"cairn golden plaintext", aad: VERSION.as_bytes() })
             .unwrap();
         let hex: String = sealed.iter().map(|x| format!("{x:02x}")).collect();
         assert_eq!(hex, "5e5ffe6f8488e5ee097cfa2b21de1914c75b2289abdbbbe9e7165248386d3fb51caf7f6de53d");
