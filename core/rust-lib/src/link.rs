@@ -48,7 +48,7 @@ pub fn poll() -> String {
 
 pub fn send_test(topic: &str, text: &str) -> String {
     tick();
-    // The lock stays held over send() so a messageQueued that beats our return waits for track_send.
+    // The lock stays held over send() so a messageSent that beats our return waits for track_send.
     let mut s = shared();
     if let Err(e) = s.check_send(topic, text) {
         return e;
@@ -130,7 +130,7 @@ impl crate::net::Wirelink for Live {
         io::subscribe(topic)
     }
     fn send(&mut self, topic: &str, bytes: &[u8]) -> Result<String, String> {
-        // Held over send() so a messageQueued that beats our return waits for track_send.
+        // Held over send() so a messageSent that beats our return waits for track_send.
         let mut s = shared();
         s.check_len(topic, bytes.len())?;
         let id = io::send(topic, bytes)?;
@@ -253,17 +253,16 @@ mod io {
                 ts: m.timestamp,
             });
         })?;
-        listen(modules().delivery_module.on_message_queued(), D::decode_message_queued, |m| {
-            shared().send_event(&m.request_id, SendState::Queued)
-        })?;
+        // TODO(slice2): Delivery 0.4 has no messageQueued, no own-message echo, and send() refuses instead of
+        // queueing (NotConnected, RateLimited, ...). Rework the outbox/retry on the refusal and on messageError's kind.
         listen(modules().delivery_module.on_message_propagated(), D::decode_message_propagated, |m| {
-            shared().send_event(&m.request_id, SendState::Propagated)
+            shared().send_event(&m.message_hash, SendState::Propagated)
         })?;
         listen(modules().delivery_module.on_message_sent(), D::decode_message_sent, |m| {
-            shared().send_event(&m.request_id, SendState::Sent)
+            shared().send_event(&m.message_hash, SendState::Sent)
         })?;
         listen(modules().delivery_module.on_message_error(), D::decode_message_error, |m| {
-            shared().send_event(&m.request_id, SendState::Error(m.error))
+            shared().send_event(&m.message_hash, SendState::Error(m.error))
         })?;
         LISTENING.store(true, Ordering::Relaxed);
         Ok(())
@@ -298,12 +297,12 @@ mod io {
         }
     }
 
-    /// Returns the request id.
+    /// Returns the message hash (Delivery 0.4: `send` answers the hash, and send events carry it).
     pub fn send(topic: &str, payload: &[u8]) -> Result<String, String> {
         let v = delivered("send", modules().delivery_module.send_with_timeout(topic, payload, DELIVERY_TIMEOUT))?;
         match v {
             Value::String(s) => Ok(s),
-            Value::Null => Err("send: no request id".into()),
+            Value::Null => Err("send: no message hash".into()),
             other => Ok(other.to_string()),
         }
     }

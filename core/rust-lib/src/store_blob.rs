@@ -3,13 +3,14 @@
 //! nothing in the Delivery path waits for it. Every call here runs on a worker thread (`spawn_*`) and
 //! the UI or a script reads the outcome with `storage_status`.
 //!
-//! Facts it relies on (storage_module 3.0.2, file based):
+//! Facts it relies on (storage_module 3.1.0, file based):
 //! - `uploadUrl` and `downloadToUrl` take file paths and answer through `storageUploadDone` and
 //!   `storageDownloadDone`. Each transfer writes or reads one temp file.
 //! - The CID covers the file name. The file is named by the sha256 of its bytes, so equal bytes give
 //!   an equal CID. The CID is a locator: the caller's sha256 is the integrity check (`download`).
-//! - The first call starts the node (`init`, `start`), up to 120 s cold. `init` rewrites
-//!   `$HOME/.logos_storage/config.json`, so `keep_file` puts the old content back.
+//! - The first call starts the node (`init`, `start`), up to 120 s cold. `init` saves the config in the
+//!   module's persistence dir (3.1.0; before 3.1.0 it rewrote `$HOME/.logos_storage/config.json`).
+//! - The network is `logos.dev`, as for Delivery (3.1.0 defaults to `logos.test`). `CAIRN_STORAGE_CFG` can override it.
 //! - Own data dir per profile and listen port 0: two nodes on one data dir cannot both start.
 //!   `CAIRN_STORAGE_CFG` (a JSON object) overrides keys of the node config (tests: `bootstrap-node`, `nat`).
 //! - Not built (ponytail): Pukaar's `reseed` (re-upload after the node came up on another data dir).
@@ -159,13 +160,14 @@ fn hex(b: &[u8]) -> String {
 }
 
 /// The config of this node: `base` (what the module loaded) with its own data dir, a free listen port
-/// and no REST or metrics server, then the keys of `over` (`CAIRN_STORAGE_CFG`).
+/// no REST or metrics server and network `logos.dev`, then the keys of `over` (`CAIRN_STORAGE_CFG`).
 fn node_config(mut base: Value, data_dir: &Path, over: Option<&str>) -> Result<Value, String> {
     let o = base.as_object_mut().ok_or("loadConfigOrDefault: not an object")?;
     o.insert("data-dir".into(), json!(data_dir.to_string_lossy()));
     o.insert("listen-port".into(), json!(0));
     o.remove("api-bindaddr");
     o.remove("metrics");
+    o.insert("network".into(), json!("logos.dev"));
     if let Some(over) = over {
         let over: Value = serde_json::from_str(over).map_err(|e| format!("CAIRN_STORAGE_CFG: {e}"))?;
         for (k, v) in over.as_object().into_iter().flatten() {
@@ -173,27 +175,6 @@ fn node_config(mut base: Value, data_dir: &Path, over: Option<&str>) -> Result<V
         }
     }
     Ok(base)
-}
-
-/// Run `f`, then put `path` back as it was before: the old bytes, or no file if there was none.
-/// ponytail: no lock, so a write by another process inside `f` is lost. Add a lock if that shows up.
-fn keep_file<T>(path: &Path, f: impl FnOnce() -> T) -> T {
-    let old = std::fs::read(path).ok();
-    let r = f();
-    match old {
-        Some(b) => {
-            let _ = std::fs::write(path, b);
-        }
-        None => {
-            let _ = std::fs::remove_file(path);
-        }
-    }
-    r
-}
-
-fn user_config_file() -> Option<PathBuf> {
-    let home = std::env::var_os("HOME").filter(|h| !h.is_empty())?;
-    Some(PathBuf::from(home).join(".logos_storage").join("config.json"))
 }
 
 const RETRY_FIRST: Duration = Duration::from_secs(5);
@@ -267,11 +248,7 @@ impl Client {
         let cfg = node_config(base, &data, std::env::var("CAIRN_STORAGE_CFG").ok().filter(|v| !v.trim().is_empty()).as_deref())?;
         // A refused `init` answers a bare `false` and writes the reason only to its log. The node may
         // also be set up by another module, so go on to `start`, which then reports the failure.
-        let run = || call(p, "init", json!([cfg.to_string()]), START);
-        let init = match user_config_file() {
-            Some(f) => keep_file(&f, run),
-            None => run(),
-        };
+        let init = call(p, "init", json!([cfg.to_string()]), START);
         let note = match init {
             Ok(v) if !matches!(v, Value::Bool(false)) => String::new(),
             Err(e) if e.contains("already") => String::new(),
@@ -705,6 +682,7 @@ mod tests {
         let c = node_config(base(), Path::new("/m/a/storage"), None).unwrap();
         assert_eq!((c["data-dir"].as_str(), c["listen-port"].as_u64()), (Some("/m/a/storage"), Some(0)));
         assert!(c.get("api-bindaddr").is_none() && c.get("metrics").is_none());
+        assert_eq!(c["network"], "logos.dev");
         let c = node_config(base(), Path::new("/m/s"), Some(r#"{"nat":"extip:1.2.3.4"}"#)).unwrap();
         assert_eq!(c["nat"], "extip:1.2.3.4");
         assert!(node_config(base(), Path::new("/m/s"), Some("{")).unwrap_err().starts_with("CAIRN_STORAGE_CFG"));
