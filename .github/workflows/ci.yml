@@ -22,7 +22,7 @@ jobs:
             extra-substituters = https://cache.nix.logos.co/public
             extra-trusted-public-keys = public:l4HrXgL4nw246+LBh2SOJyhz64BoGegOYLheT/iIAPU=
       - uses: dtolnay/rust-toolchain@1.89.0
-      - run: nix build github:logos-co/logos-module-builder/0.3.3#rust-sdk-src --out-link core/logos-rust-sdk-src
+      - run: nix build github:logos-co/logos-module-builder/0.4.0#rust-sdk-src --out-link core/logos-rust-sdk-src
       - run: cargo test
         working-directory: core/rust-lib
   # QML tests, offscreen. Qt comes from the nixpkgs that the module builder pins.
@@ -40,7 +40,7 @@ jobs:
       - run: "! grep -rnE 'RegExp|QRegularExpression|\\.test\\(|\\.exec\\(|\\.match\\(|replace\\(/|split\\(/' ui/src ui/tests core/rust-lib/src"
       - name: Run scripts/qmltest.sh
         run: |
-          QT=$(nix build --no-link --print-out-paths --inputs-from github:logos-co/logos-module-builder/0.3.3 nixpkgs#qt6.qtdeclarative nixpkgs#qt6.qtbase)
+          QT=$(nix build --no-link --print-out-paths --inputs-from github:logos-co/logos-module-builder/0.4.0 nixpkgs#qt6.qtdeclarative nixpkgs#qt6.qtbase)
           export QTD=$(echo "$QT" | grep qtdeclarative) QTB=$(echo "$QT" | grep qtbase)
           scripts/qmltest.sh
   # Builds both portable .lgx packages and checks that metadata.json survives packaging.

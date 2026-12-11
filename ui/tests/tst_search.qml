@@ -155,7 +155,8 @@ TestCase {
         verify(list !== null)
         tryVerify(function () { return list.itemAtIndex(1) !== null })
         var snip = find(list.itemAtIndex(1), "snippet")
-        compare(snip.text.replace(/ color="#[0-9A-Fa-f]+"/, ""), "see the <b><font>cairn</font></b> here")
+        var at = snip.text.indexOf(' color="#'), end = snip.text.indexOf('"', at + 9)   // strip ` color="#HEX"`
+        compare(snip.text.slice(0, at) + snip.text.slice(end + 1), "see the <b><font>cairn</font></b> here")
         verify(snip.text.indexOf("<b>") >= 0 && snip.text.indexOf("cairn</font></b> here") > 0)
         verify(list.itemAtIndex(1).Accessible.name.indexOf("Rust help") > 0 && list.itemAtIndex(1).Accessible.name.indexOf("Mira") > 0)
         verify(find(m, "searching") !== null)

@@ -76,9 +76,16 @@ function draftable(e) { return !!e && (e.state === "failed" || e.state === "mini
 // Why a name cannot be used as an alias ("" when it can): it reads as Anonymous or as a key (8+ hex digits).
 // Same rule as the core (alias_problem in event.rs); the core is the one that enforces it.
 function aliasProblem(name) {
-    var n = (name || "").toLowerCase().replace(/[^a-z0-9\u00c0-\uffff]/g, "")
+    var l = (name || "").toLowerCase(), n = "", hex = true
+    for (var i = 0; i < l.length; i++) {          // keep a-z, 0-9 and every UTF-16 unit from U+00C0 up
+        var c = l.charCodeAt(i)
+        if (c >= 0x30 && c <= 0x39 || c >= 0x61 && c <= 0x7a || c >= 0xc0) {
+            n += l[i]
+            if (!(c >= 0x30 && c <= 0x39 || c >= 0x61 && c <= 0x66)) hex = false
+        }
+    }
     if (n === "anonymous") return "That name reads as Anonymous. Pick another."
-    if (n.length >= 8 && /^[0-9a-f]+$/.test(n)) return "That name looks like a key. Pick another."
+    if (n.length >= 8 && hex) return "That name looks like a key. Pick another."
     return ""
 }
 // Bytes of a string as UTF-8: the core caps text, title and alias in bytes, not characters.
@@ -190,7 +197,7 @@ function unreadText(n) { return countText(n) + " unread" }
 
 // A search snippet as StyledText: html-escaped, the matched parts bold (and in `color` when given). `matches` are UTF-16 [start, end)
 // offsets into `text`, which is what a JS string indexes by, so slices line up even with emoji or accents. Bad or overlapping ranges are skipped.
-function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;") }
+function esc(s) { return s.split("&").join("&amp;").split("<").join("&lt;").split(">").join("&gt;") }
 function highlight(text, matches, color) {
     text = text || ""
     var ms = (matches || []).filter(function (m) { return m && m[0] >= 0 && m[1] > m[0] && m[0] < text.length })
